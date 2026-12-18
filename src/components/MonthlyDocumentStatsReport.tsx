@@ -368,7 +368,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
 
   // Tải 1 hóa đơn PDF về máy (chỉ ai có quyền canDownload mới được tải)
   const handleDownloadInvoice = async (item: SupplierPurchaseInvoice) => {
-    if (!canDownload) {
+    if (!canView || !canDownload) {
       showToast('Bạn không được phân quyền tải file hóa đơn về máy!', 'warning');
       return;
     }
@@ -405,7 +405,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
   // Tải toàn bộ hóa đơn trong 1 thư mục tháng (chỉ cho phép khi có quyền canDownload)
   const handleDownloadAllInMonth = async (folder: MonthlyFolderGroup, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!canDownload) {
+    if (!canView || !canDownload) {
       showToast('Bạn không có quyền tải hàng loạt hóa đơn về máy!', 'warning');
       return;
     }
@@ -447,6 +447,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
 
   // Xuất báo cáo Excel thống kê hóa đơn mua vào theo thư mục tháng
   const handleExportExcel = () => {
+    if (!canView || !hasPermission('reports_export_excel')) return;
     try {
       const summaryFormatted = monthlyFolders.map((f) => ({
         monthKey: f.monthKey,
@@ -1003,13 +1004,13 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
 
       {/* MODAL XEM TRƯỚC TỆP PDF (Kiểm soát quyền tải canDownload) */}
       <PdfViewerModal
-        doc={previewDoc}
+        doc={canView ? previewDoc : null}
         customerId={previewCustomerId}
         onClose={() => {
           setPreviewDoc(null);
           setPreviewCustomerId(undefined);
         }}
-        canDownload={canDownload}
+        canDownload={canView && canDownload}
       />
     </div>
   );

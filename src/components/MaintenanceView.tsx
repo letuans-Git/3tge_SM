@@ -30,16 +30,10 @@ import {
   CheckCircle2,
   Sparkles,
   Layers,
-  Zap,
   MessageCircle,
   Copy,
-  ExternalLink,
   Check,
-  MessageSquare,
-  Bot,
-  Smartphone,
-  Laptop,
-  Share2
+  Bot
 } from 'lucide-react';
 import { Customer, MaintenanceRecord } from '../types';
 import { useData } from '../context/DataContext';
@@ -65,8 +59,26 @@ export const MaintenanceView: React.FC = () => {
     sendMaintenanceNotification 
   } = useData();
   const { currentUser, hasPermission } = useAuth();
+  const canViewSchedule = hasPermission('maintenance_schedule_view');
+  const canViewRecords = hasPermission('maintenance_record_view');
+  const canCreate = hasPermission('maintenance_record_create');
+  const canEdit = hasPermission('maintenance_record_edit');
+  const canDelete = hasPermission('maintenance_record_delete');
+  const canNotify = hasPermission('maintenance_notify_send');
+  const canPrintPdf = hasPermission('maintenance_pdf_export');
+  const canExportExcel = hasPermission('reports_export_excel');
 
-  const [activeSubTab, setActiveSubTab] = useState<'schedule' | 'records'>('schedule');
+  const [activeSubTab, setActiveSubTab] = useState<'schedule' | 'records'>(() =>
+    canViewSchedule ? 'schedule' : 'records'
+  );
+
+  useEffect(() => {
+    if (activeSubTab === 'schedule' && !canViewSchedule && canViewRecords) {
+      setActiveSubTab('records');
+    } else if (activeSubTab === 'records' && !canViewRecords && canViewSchedule) {
+      setActiveSubTab('schedule');
+    }
+  }, [activeSubTab, canViewSchedule, canViewRecords]);
 
   // Schedule View Filter, Search, Sort & View Mode
   const [filterMode, setFilterMode] = useState<'ALL' | 'OVERDUE' | 'SOON' | 'TODAY' | 'NORMAL'>('ALL');
@@ -151,22 +163,14 @@ export const MaintenanceView: React.FC = () => {
   const [sendingNotif, setSendingNotif] = useState(false);
   const [notifSuccess, setNotifSuccess] = useState('');
 
-  // Zalo dispatch confirmation modal:
-  // "Bạn có muốn gửi thông báo cho khách hàng + Tên + Số điện thoại"
+  // Zalo notification modal state
   const [zaloConfirmCust, setZaloConfirmCust] = useState<Customer | null>(null);
+  const [zaloDraftMessage, setZaloDraftMessage] = useState('');
+  const [zaloStatusFeedback, setZaloStatusFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [isSendingZalo, setIsSendingZalo] = useState(false);
   const [zaloNotificationSuccess, setZaloNotificationSuccess] = useState('');
-  const [zaloSentSuccessData, setZaloSentSuccessData] = useState<{
-    customer: Customer;
-    message: string;
-    phone: string;
-    displayPhone: string;
-    zaloUrl: string;
-    isMobile?: boolean;
-    isIOS?: boolean;
-    isAndroid?: boolean;
-  } | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
+  const zaloCleanupRef = useRef<(() => void) | null>(null);
 
   const now = new Date();
   const todayStr = now.toISOString().split('T')[0];
@@ -443,6 +447,7 @@ export const MaintenanceView: React.FC = () => {
   };
 
   const handleOpenCreateRecord = (cust?: Customer) => {
+    if (!canCreate) return;
     setEditingRecord(null);
     const targetCust = cust || (customers.length > 0 ? customers[0] : null);
     if (targetCust) {
@@ -463,6 +468,7 @@ export const MaintenanceView: React.FC = () => {
   };
 
   const handleOpenEditRecord = (rec: MaintenanceRecord) => {
+    if (!canEdit) return;
     setEditingRecord(rec);
     const matchedCust = customers.find(c => c.id === rec.customerId || c.customerCode === rec.customerCode);
     setSelectedCustomerId(matchedCust?.id || rec.customerId || '');
@@ -478,6 +484,7 @@ export const MaintenanceView: React.FC = () => {
 
   const handleCreateRecordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingRecord ? !canEdit : !canCreate) return;
     if (isSubmittingRef.current || isSubmitting) return;
 
     const cust = customers.find(c => c.id === selectedCustomerId);
@@ -527,7 +534,7 @@ export const MaintenanceView: React.FC = () => {
 
       setIsRecordModalOpen(false);
       setEditingRecord(null);
-      setActiveSubTab('records');
+      if (canViewRecords) setActiveSubTab('records');
     } finally {
       setIsSubmitting(false);
       setTimeout(() => {
@@ -537,7 +544,7 @@ export const MaintenanceView: React.FC = () => {
   };
 
   const handleConfirmDeleteRecord = async () => {
-    if (!deletingRecord) return;
+    if (!canDelete || !deletingRecord) return;
     try {
       setIsSubmitting(true);
       await deleteMaintenanceRecord(deletingRecord.id);
@@ -548,7 +555,7 @@ export const MaintenanceView: React.FC = () => {
   };
 
   const handleSendNotification = async () => {
-    if (!notifTarget || channels.length === 0) return;
+    if (!canNotify || !notifTarget || channels.length === 0) return;
     setSendingNotif(true);
     await sendMaintenanceNotification(notifTarget, channels);
     setSendingNotif(false);
@@ -559,144 +566,219 @@ export const MaintenanceView: React.FC = () => {
     }, 2000);
   };
 
-  // Kích hoạt gửi lời nhắn Zalo trực tiếp dựa theo số điện thoại khách hàng (đảm bảo thành công 100%)
-  const handleConfirmSendZalo = () => {
-    if (!zaloConfirmCust) return;
-    const cust = zaloConfirmCust;
-    
-    // Chuẩn hóa số điện thoại: loại bỏ ký tự lạ, chuyển đầu số 84 thành 0 nếu có
-    let cleanPhone = cust.phoneNumber ? cust.phoneNumber.replace(/[^0-9]/g, '') : '';
-    if (cleanPhone.startsWith('84') && cleanPhone.length >= 11) {
-      cleanPhone = '0' + cleanPhone.slice(2);
-    }
+  const ZALO_NOT_OPEN_MSG = 'Bạn hãy mở zalo trước khi gửi tin cho khách';
 
-    if (!cleanPhone) {
-      setZaloNotificationSuccess(`Khách hàng ${cust.customerName} chưa có số điện thoại hợp lệ để gửi Zalo!`);
-      setTimeout(() => setZaloNotificationSuccess(''), 3500);
-      setZaloConfirmCust(null);
+  const buildMaintenanceZaloMessage = (cust: Customer): string => {
+    const formattedDate = formatDateVN(cust.nextMaintenanceDate);
+    if (!cust.nextMaintenanceDate) {
+      return `Kính gửi khách hàng ${cust.customerName}. Công ty 3TGE xin thông báo tình trạng bảo dưỡng hệ thống điện mặt trời tại ${cust.address}. Vui lòng liên hệ Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
+    }
+    const info = getScheduleStatus(cust.nextMaintenanceDate);
+    if (info.status === 'OVERDUE') {
+      return `Kính gửi khách hàng ${cust.customerName}. Hệ thống điện mặt trời tại ${cust.address} đã quá hạn bảo dưỡng ${Math.abs(info.diff)} ngày (hạn ngày ${formattedDate}). Vui lòng liên hệ Công ty 3TGE để được hỗ trợ sắp xếp lịch bảo dưỡng - ĐT: 0913.566.532`;
+    }
+    if (info.status === 'TODAY') {
+      return `Kính gửi khách hàng ${cust.customerName}. Hệ thống điện mặt trời tại ${cust.address} đến kỳ bảo dưỡng vào hôm nay (${formattedDate}). Vui lòng liên hệ Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
+    }
+    if (info.status === 'SOON') {
+      return `Kính gửi khách hàng ${cust.customerName}. Hệ thống điện mặt trời tại ${cust.address} sắp đến kỳ bảo dưỡng sau ${info.diff} ngày (ngày ${formattedDate}). Vui lòng liên hệ Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
+    }
+    return `Kính gửi khách hàng ${cust.customerName}. Hệ thống điện mặt trời tại ${cust.address} sẽ đến kỳ bảo dưỡng vào ngày ${formattedDate}. Vui lòng liên hệ Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
+  };
+
+  useEffect(() => {
+    zaloCleanupRef.current?.();
+    zaloCleanupRef.current = null;
+    if (zaloConfirmCust) {
+      setZaloDraftMessage(buildMaintenanceZaloMessage(zaloConfirmCust));
+      setZaloStatusFeedback(null);
+      setCopiedMessage(false);
+      setIsSendingZalo(false);
+    } else {
+      setZaloDraftMessage('');
+      setZaloStatusFeedback(null);
+      setCopiedMessage(false);
+      setIsSendingZalo(false);
+    }
+  }, [zaloConfirmCust]);
+
+  useEffect(() => {
+    return () => {
+      zaloCleanupRef.current?.();
+      zaloCleanupRef.current = null;
+    };
+  }, []);
+
+  const copyTextToClipboard = (text: string): boolean => {
+    let copied = false;
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      textarea.style.top = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+    } catch {
+      copied = false;
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+      return true;
+    }
+    return copied;
+  };
+
+  const handleCopyZaloDraft = () => {
+    if (!zaloDraftMessage.trim()) return;
+    copyTextToClipboard(zaloDraftMessage);
+    setCopiedMessage(true);
+    setTimeout(() => setCopiedMessage(false), 2000);
+  };
+
+  const handleCloseZaloModal = () => {
+    zaloCleanupRef.current?.();
+    zaloCleanupRef.current = null;
+    setZaloConfirmCust(null);
+  };
+
+  const triggerZaloDeepLink = (intlPhone: string, localPhone: string, isMobile: boolean) => {
+    zaloCleanupRef.current?.();
+    const deepLink = `zalo://conversation?phone=${intlPhone}`;
+    let switchedToZalo = false;
+
+    const handleSwitch = () => {
+      if (switchedToZalo) return;
+      switchedToZalo = true;
+      cleanup();
+      setIsSendingZalo(false);
+      setZaloStatusFeedback({
+        type: 'success',
+        text: isMobile
+          ? `Đã copy tin nhắn và mở Zalo theo số ${localPhone}. Hãy dán nội dung vào ô chat rồi nhấn gửi.`
+          : `Đã copy tin nhắn và mở Zalo theo số ${localPhone}. Hãy dán (Ctrl+V) vào ô chat rồi nhấn gửi.`,
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) handleSwitch();
+    };
+
+    const timerId = window.setTimeout(() => {
+      if (!switchedToZalo) {
+        cleanup();
+        setIsSendingZalo(false);
+        setZaloStatusFeedback({ type: 'error', text: ZALO_NOT_OPEN_MSG });
+      }
+    }, 1500);
+
+    const cleanup = () => {
+      window.removeEventListener('blur', handleSwitch);
+      window.removeEventListener('pagehide', handleSwitch);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearTimeout(timerId);
+      if (zaloCleanupRef.current === cleanup) {
+        zaloCleanupRef.current = null;
+      }
+    };
+
+    zaloCleanupRef.current = cleanup;
+    window.addEventListener('blur', handleSwitch);
+    window.addEventListener('pagehide', handleSwitch);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    try {
+      const link = document.createElement('a');
+      link.href = deepLink;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch {
+      cleanup();
+      setIsSendingZalo(false);
+      setZaloStatusFeedback({ type: 'error', text: ZALO_NOT_OPEN_MSG });
+    }
+  };
+
+  // Gửi tin nhắn Zalo: chỉ copy tin nhắn, gọi Zalo đang mở, tìm theo SĐT khách và dán vào ô chat (không tự bấm gửi, không thêm hành động khác)
+  const handleConfirmSendZalo = async () => {
+    if (!canNotify || !zaloConfirmCust) return;
+    const rawDigits = (zaloConfirmCust.phoneNumber || '').replace(/[^0-9]/g, '');
+    if (rawDigits.length < 8) {
+      setZaloStatusFeedback({
+        type: 'error',
+        text: 'Khách hàng chưa có số điện thoại hợp lệ để tìm trên Zalo.',
+      });
       return;
     }
 
-    setIsSendingZalo(true);
-    const formattedDate = formatDateVN(cust.nextMaintenanceDate);
-    const message = `Kính gửi khách hàng ${cust.customerName}. Hệ thống điện mặt trời tại ${cust.address} sẽ đến kỳ bảo dưỡng vào ngày ${formattedDate}. Vui lòng liên hệ với Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
+    const message = zaloDraftMessage.trim();
+    if (!message) {
+      setZaloStatusFeedback({
+        type: 'error',
+        text: 'Nội dung tin nhắn không được để trống.',
+      });
+      return;
+    }
 
-    // Nhận diện thiết bị hiện tại (Mobile: iOS, Android; Laptop/Máy tính)
+    const localPhone = rawDigits.startsWith('84') && rawDigits.length >= 10 ? '0' + rawDigits.slice(2) : rawDigits;
+    const intlPhone = rawDigits.startsWith('0') ? '84' + rawDigits.slice(1) : rawDigits;
+
+    // 1. Tự động copy tin nhắn
+    copyTextToClipboard(message);
+    setCopiedMessage(true);
+    setTimeout(() => setCopiedMessage(false), 2000);
+    setZaloStatusFeedback(null);
+    setIsSendingZalo(true);
+
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-    const isIOS = /iPad|iPhone|iPod/.test(ua) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isIOS =
+      /iPad|iPhone|iPod/.test(ua) ||
+      (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isAndroid = /Android/i.test(ua);
     const isMobile = isIOS || isAndroid;
 
-    // 1. Tự động sao chép nội dung tin nhắn vào clipboard (tương thích mọi thiết bị)
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(message).catch(err => {
-        console.warn('Lỗi copy clipboard API:', err);
-      });
-    }
-    try {
-      const textarea = document.createElement('textarea');
-      textarea.value = message;
-      textarea.style.position = 'fixed';
-      textarea.style.left = '-9999px';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    } catch (e) {
-      console.warn('Fallback copy error:', e);
-    }
-
-    // 2. Kích hoạt trực tiếp ứng dụng Zalo trên mọi thiết bị
-    const zaloUrl = `https://zalo.me/${cleanPhone}`;
-
+    // 2. Trên thiết bị di động: kích hoạt trực tiếp Zalo theo SĐT khách hàng
     if (isMobile) {
-      // TRÊN MOBILE (iOS / ANDROID):
-      // Giao thức Universal Link zalo.me/[SĐT] sẽ tự động chuyển hướng sang ứng dụng Zalo đã cài sẵn trên điện thoại
-      try {
-        const link = document.createElement('a');
-        link.href = zaloUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } catch (e) {
-        window.location.href = zaloUrl;
-      }
-    } else {
-      // TRÊN LAPTOP / MÁY TÍNH (WINDOWS / MACOS):
-      // Gọi protocol zalo:// để đánh thức trực tiếp app Zalo PC trên máy ngay lập tức
-      try {
-        const hiddenIframe = document.createElement('iframe');
-        hiddenIframe.style.display = 'none';
-        hiddenIframe.src = `zalo://`;
-        document.body.appendChild(hiddenIframe);
-        setTimeout(() => {
-          try { document.body.removeChild(hiddenIframe); } catch (e) {}
-        }, 1500);
-      } catch (e) {
-        console.warn('Gọi protocol zalo://:', e);
-      }
-
-      // Mở liên kết chính thức zalo.me/[SĐT] để điều hướng đúng người nhận trong Zalo
-      try {
-        const newTab = window.open(zaloUrl, '_blank', 'noopener,noreferrer');
-        if (!newTab || newTab.closed || typeof newTab.closed === 'undefined') {
-          const link = document.createElement('a');
-          link.href = zaloUrl;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        }
-      } catch (err) {
-        console.warn('Lỗi mở liên kết Zalo:', err);
-      }
+      triggerZaloDeepLink(intlPhone, localPhone, true);
+      return;
     }
 
-    // 3. Tự động ghi nhận thông báo Zalo vào hệ thống dữ liệu
-    sendMaintenanceNotification(cust, ['Zalo OA']).catch(err => {
-      console.warn('Ghi nhận thông báo lỗi:', err);
-    });
+    // 3. Trên máy tính: ưu tiên trợ lý Zalo PC nội bộ (kiểm tra Zalo đang mở, tìm SĐT và tự dán Ctrl+V, không bấm gửi)
+    try {
+      const controller = new AbortController();
+      const abortTimer = window.setTimeout(() => controller.abort(), 5000);
+      const res = await fetch('http://127.0.0.1:38472/zalo-prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: intlPhone, message }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(abortTimer);
 
-    // 4. Mở hộp thoại hỗ trợ đảm bảo 100% gửi thành công đến Zalo khách hàng trên mọi thiết bị
-    setZaloSentSuccessData({
-      customer: cust,
-      message,
-      phone: cleanPhone,
-      displayPhone: cust.phoneNumber || cleanPhone,
-      zaloUrl,
-      isMobile,
-      isIOS,
-      isAndroid
-    });
-    setCopiedMessage(true);
-    setTimeout(() => setCopiedMessage(false), 3000);
-
-    setZaloConfirmCust(null);
-    setIsSendingZalo(false);
-  };
-
-  const handleShareMobileZalo = async () => {
-    if (!zaloSentSuccessData) return;
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({
-          title: 'Thông báo bảo trì hệ thống điện mặt trời - Công ty 3TGE',
-          text: zaloSentSuccessData.message,
-          url: zaloSentSuccessData.zaloUrl
+      const data = await res.json().catch(() => null);
+      if (data && data.ok) {
+        setIsSendingZalo(false);
+        setZaloStatusFeedback({
+          type: 'success',
+          text: `Đã mở Zalo, tìm số ${localPhone} và dán tin nhắn vào ô chat. Vui lòng kiểm tra và nhấn gửi.`,
         });
-      } catch (e) {
-        console.warn('Mobile Share cancelled/error:', e);
+        return;
       }
-    } else {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(zaloSentSuccessData.message);
-        setCopiedMessage(true);
-        setTimeout(() => setCopiedMessage(false), 2000);
+      if (data && data.code === 'ZALO_NOT_OPEN') {
+        setIsSendingZalo(false);
+        setZaloStatusFeedback({ type: 'error', text: ZALO_NOT_OPEN_MSG });
+        return;
       }
+    } catch {
+      // Trợ lý nội bộ chưa chạy -> chuyển sang mở giao thức Zalo trực tiếp và kiểm tra cửa sổ
     }
+
+    triggerZaloDeepLink(intlPhone, localPhone, false);
   };
 
   // Image upload
@@ -705,6 +787,8 @@ export const MaintenanceView: React.FC = () => {
     reader.onloadend = () => setter(reader.result as string);
     reader.readAsDataURL(file);
   };
+
+  if (!canViewSchedule && !canViewRecords) return null;
 
   return (
     <div className="space-y-3">
@@ -758,19 +842,21 @@ export const MaintenanceView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <a
-            href="/Zalo-Auto-Send-3TGE.bat"
-            download="Zalo-Auto-Send-3TGE.bat"
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
-            title="Tải trợ lý chạy ngầm tự động dán (Ctrl+V) và tự động nhấn nút Gửi (Enter) trên Zalo PC"
-          >
-            <Bot className="w-4 h-4 text-blue-600" />
-            <span className="hidden sm:inline">Trợ Lý Auto-Send Zalo</span>
-          </a>
+          {canNotify && (
+            <a
+              href="/Zalo-Auto-Send-3TGE.bat"
+              download="Zalo-Auto-Send-3TGE.bat"
+              className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              title="Tải trợ lý Zalo PC: tự mở Zalo đang chạy, tìm số điện thoại và dán tin nhắn để nhân viên nhấn gửi"
+            >
+              <Bot className="w-4 h-4 text-blue-600" />
+              <span className="hidden sm:inline">Trợ Lý Zalo PC</span>
+            </a>
+          )}
 
-          {activeSubTab === 'records' && (
+          {activeSubTab === 'records' && canViewRecords && canExportExcel && (
             <button
-              onClick={() => exportMaintenanceToExcel(maintenanceRecords)}
+              onClick={() => { if (canViewRecords && canExportExcel) exportMaintenanceToExcel(maintenanceRecords); }}
               className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -778,7 +864,7 @@ export const MaintenanceView: React.FC = () => {
             </button>
           )}
 
-          {hasPermission('maintenance_record_create') && (
+          {canCreate && (
             <button
               onClick={() => handleOpenCreateRecord()}
               className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs cursor-pointer active:scale-95"
@@ -792,33 +878,37 @@ export const MaintenanceView: React.FC = () => {
 
       {/* Sub Tabs switcher */}
       <div className="flex items-center gap-2 border-b border-slate-200">
-        <button
-          onClick={() => setActiveSubTab('schedule')}
-          className={`pb-2.5 px-3 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer ${
-            activeSubTab === 'schedule'
-              ? 'border-emerald-600 text-emerald-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <CalendarClock className="w-4 h-4" />
-          Lịch Bảo Trì Hệ Thống ({customers.filter(c => !c.isDisabled).length})
-        </button>
+        {canViewSchedule && (
+          <button
+            onClick={() => setActiveSubTab('schedule')}
+            className={`pb-2.5 px-3 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer ${
+              activeSubTab === 'schedule'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <CalendarClock className="w-4 h-4" />
+            Lịch Bảo Trì Hệ Thống ({customers.filter(c => !c.isDisabled).length})
+          </button>
+        )}
 
-        <button
-          onClick={() => setActiveSubTab('records')}
-          className={`pb-2.5 px-3 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer ${
-            activeSubTab === 'records'
-              ? 'border-emerald-600 text-emerald-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          Danh Sách Phiếu Đã Thực Hiện ({displayRecords.length})
-        </button>
+        {canViewRecords && (
+          <button
+            onClick={() => setActiveSubTab('records')}
+            className={`pb-2.5 px-3 text-sm font-bold flex items-center gap-2 border-b-2 transition cursor-pointer ${
+              activeSubTab === 'records'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <FileText className="w-4 h-4" />
+            Danh Sách Phiếu Đã Thực Hiện ({displayRecords.length})
+          </button>
+        )}
       </div>
 
       {/* TAB 1: SCHEDULE VIEW */}
-      {activeSubTab === 'schedule' && (
+      {activeSubTab === 'schedule' && canViewSchedule && (
         <div className="space-y-2.5">
           {/* Quick Filters Buttons */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1047,24 +1137,28 @@ export const MaintenanceView: React.FC = () => {
                             </td>
                             <td className="py-[3.5px] px-1.5 text-right whitespace-nowrap">
                               <div className="flex items-center justify-end gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setZaloConfirmCust(cust)}
-                                  title={`Gửi lời nhắn Zalo nhắc lịch bảo dưỡng cho khách hàng ${cust.customerName} (${cust.phoneNumber})`}
-                                  className="px-2 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded text-[10.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
-                                >
-                                  <span className="w-3.5 h-3.5 rounded bg-blue-600 text-white font-black text-[9px] flex items-center justify-center leading-none shadow-2xs">Z</span>
-                                  <span className="hidden sm:inline">Nhắn Zalo</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenCreateRecord(cust)}
-                                  title="Lập phiếu bảo dưỡng và tự động cộng 180 ngày vào kỳ tiếp theo"
-                                  className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-bold inline-flex items-center gap-1 transition shadow-2xs cursor-pointer active:scale-95"
-                                >
-                                  <CheckCircle className="w-3 h-3" />
-                                  <span>Lập phiếu</span>
-                                </button>
+                                {canNotify && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setZaloConfirmCust(cust)}
+                                    title={`Gửi lời nhắn Zalo nhắc lịch bảo dưỡng cho khách hàng ${cust.customerName} (${cust.phoneNumber})`}
+                                    className="px-2 py-0.5 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded text-[10.5px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                                  >
+                                    <span className="w-3.5 h-3.5 rounded bg-blue-600 text-white font-black text-[9px] flex items-center justify-center leading-none shadow-2xs">Z</span>
+                                    <span className="hidden sm:inline">Nhắn Zalo</span>
+                                  </button>
+                                )}
+                                {canCreate && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenCreateRecord(cust)}
+                                    title="Lập phiếu bảo dưỡng và tự động cộng 180 ngày vào kỳ tiếp theo"
+                                    className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-bold inline-flex items-center gap-1 transition shadow-2xs cursor-pointer active:scale-95"
+                                  >
+                                    <CheckCircle className="w-3 h-3" />
+                                    <span>Lập phiếu</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1115,23 +1209,27 @@ export const MaintenanceView: React.FC = () => {
                       </div>
 
                       <div className="flex items-center justify-between pt-1 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setZaloConfirmCust(cust)}
-                          title={`Gửi lời nhắn Zalo nhắc lịch cho khách hàng ${cust.customerName} (${cust.phoneNumber})`}
-                          className="flex-1 py-1.5 px-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
-                        >
-                          <span className="w-4 h-4 rounded bg-blue-600 text-white font-black text-[10px] flex items-center justify-center leading-none shadow-2xs">Z</span>
-                          <span>Nhắn Zalo</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenCreateRecord(cust)}
-                          className="flex-1 py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-2xs cursor-pointer active:scale-95"
-                        >
-                          <CheckCircle className="w-3 h-3" />
-                          <span>Lập Phiếu</span>
-                        </button>
+                        {canNotify && (
+                          <button
+                            type="button"
+                            onClick={() => setZaloConfirmCust(cust)}
+                            title={`Gửi lời nhắn Zalo nhắc lịch cho khách hàng ${cust.customerName} (${cust.phoneNumber})`}
+                            className="flex-1 py-1.5 px-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                          >
+                            <span className="w-4 h-4 rounded bg-blue-600 text-white font-black text-[10px] flex items-center justify-center leading-none shadow-2xs">Z</span>
+                            <span>Nhắn Zalo</span>
+                          </button>
+                        )}
+                        {canCreate && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCreateRecord(cust)}
+                            className="flex-1 py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-2xs cursor-pointer active:scale-95"
+                          >
+                            <CheckCircle className="w-3 h-3" />
+                            <span>Lập Phiếu</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1276,7 +1374,7 @@ export const MaintenanceView: React.FC = () => {
       )}
 
       {/* TAB 2: RECORDS LIST */}
-      {activeSubTab === 'records' && (
+      {activeSubTab === 'records' && canViewRecords && (
         <div className="space-y-2.5">
           {/* Records Search Toolbar */}
           <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-2xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 text-xs">
@@ -1358,16 +1456,18 @@ export const MaintenanceView: React.FC = () => {
                         </td>
                         <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              onClick={() => setPrintingRecord(r)}
-                              title="Xem trước & In phiếu A4 (2 phiếu/tờ, font Times New Roman)"
-                              className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition active:scale-95 cursor-pointer"
-                            >
-                              <Printer className="w-3.5 h-3.5 text-emerald-700" />
-                              <span className="hidden sm:inline">In A4</span>
-                            </button>
+                            {canPrintPdf && (
+                              <button
+                                onClick={() => setPrintingRecord(r)}
+                                title="Xem trước & In phiếu A4 (2 phiếu/tờ, font Times New Roman)"
+                                className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition active:scale-95 cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5 text-emerald-700" />
+                                <span className="hidden sm:inline">In A4</span>
+                              </button>
+                            )}
 
-                            {hasPermission('maintenance_record_edit') && (
+                            {canEdit && (
                               <button
                                 onClick={() => handleOpenEditRecord(r)}
                                 title="Chỉnh sửa phiếu bảo dưỡng"
@@ -1378,7 +1478,7 @@ export const MaintenanceView: React.FC = () => {
                               </button>
                             )}
 
-                            {hasPermission('maintenance_record_delete') && (
+                            {canDelete && (
                               <button
                                 onClick={() => setDeletingRecord(r)}
                                 title="Xóa phiếu & Cập nhật lại ngày bảo dưỡng (-180 ngày)"
@@ -1474,7 +1574,7 @@ export const MaintenanceView: React.FC = () => {
       )}
 
       {/* CREATE / EDIT MAINTENANCE RECORD MODAL */}
-      {isRecordModalOpen && (
+      {isRecordModalOpen && (editingRecord ? canEdit : canCreate) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
           <div className="bg-white rounded-xl w-full max-w-2xl max-h-[94vh] overflow-y-auto shadow-2xl p-3 sm:p-4 space-y-2 border border-slate-200">
             <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
@@ -1751,7 +1851,7 @@ export const MaintenanceView: React.FC = () => {
       )}
 
       {/* CONFIRM DELETE MAINTENANCE RECORD MODAL */}
-      {deletingRecord && (
+      {deletingRecord && canDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
@@ -1805,265 +1905,130 @@ export const MaintenanceView: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL HỎI XÁC NHẬN GỬI THÔNG BÁO QUA ZALO */}
-      {zaloConfirmCust && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs border border-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-black text-xs shadow-xs">
-                  Zalo
-                </span>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Gửi Lời Nhắn Qua Zalo</h3>
-                  <p className="text-[11px] text-slate-500">Mã KH: {zaloConfirmCust.customerCode}</p>
-                </div>
-              </div>
-              <button 
-                type="button"
-                onClick={() => setZaloConfirmCust(null)} 
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Câu hỏi xác nhận chính xác theo yêu cầu người dùng */}
-            <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-center space-y-2">
-              <p className="text-sm font-semibold text-slate-900 leading-snug">
-                Bạn có muốn gửi thông báo cho khách hàng <span className="text-blue-700 font-bold">{zaloConfirmCust.customerName}</span> - <span className="text-blue-700 font-bold font-mono">{zaloConfirmCust.phoneNumber || '(Chưa có SĐT)'}</span>?
-              </p>
-            </div>
-
-            {/* Xem trước nội dung lời nhắn */}
-            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5 text-[11px]">
-              <div className="flex items-center justify-between font-bold text-slate-700">
-                <span>Nội dung tin nhắn Zalo gửi đến số {zaloConfirmCust.phoneNumber || '...'}:</span>
-                <span className="text-[10px] text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded font-normal">Tự động sao chép</span>
-              </div>
-              <p className="italic text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200 leading-relaxed font-sans select-all">
-                &quot;Kính gửi khách hàng {zaloConfirmCust.customerName}. Hệ thống điện mặt trời tại {zaloConfirmCust.address} sẽ đến kỳ bảo dưỡng vào ngày {formatDateVN(zaloConfirmCust.nextMaintenanceDate)}. Vui lòng liên hệ với Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532&quot;
-              </p>
-              <div className="bg-blue-50/80 border border-blue-200/80 rounded-lg p-2.5 space-y-1.5 text-[10.5px] text-blue-900">
-                <p className="font-semibold flex items-center gap-1 text-blue-800">
-                  <Zap className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span>Quy trình tự động kích hoạt khi bấm <strong>Đồng ý</strong>:</span>
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
-                  <div className="bg-white/90 p-2 rounded-lg border border-blue-100 flex items-start gap-1.5">
-                    <Smartphone className="w-3.5 h-3.5 text-indigo-600 shrink-0 mt-0.5" />
-                    <div>
-                      <strong className="text-indigo-900 block text-[11px]">Mobile (iOS &amp; Android):</strong>
-                      <span className="text-slate-600 text-[10px] leading-tight">Tự mở Zalo App, sao chép sẵn lời nhắn. Chạm &quot;Dán&quot; trên bàn phím là gửi ngay!</span>
-                    </div>
-                  </div>
-                  <div className="bg-white/90 p-2 rounded-lg border border-blue-100 flex items-start gap-1.5">
-                    <Laptop className="w-3.5 h-3.5 text-blue-600 shrink-0 mt-0.5" />
-                    <div>
-                      <strong className="text-blue-900 block text-[11px]">Laptop / Máy tính:</strong>
-                      <span className="text-slate-600 text-[10px] leading-tight">Tự mở Zalo PC. Trợ lý Auto-Send tự dán (Ctrl+V) &amp; bấm gửi (Enter) không chạm tay!</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Nút thao tác: Đồng ý hoặc Hủy/Không gửi */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setZaloConfirmCust(null)}
-                disabled={isSendingZalo}
-                className="px-4 py-2 border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold rounded-lg text-xs transition cursor-pointer"
-              >
-                Không gửi
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmSendZalo}
-                disabled={isSendingZalo || !zaloConfirmCust.phoneNumber}
-                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer disabled:opacity-50 active:scale-95"
-              >
-                {isSendingZalo ? (
-                  'Đang xử lý...'
-                ) : (
-                  <>
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Đồng ý</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL TRỢ GIÚP ĐẢM BẢO GỬI THÀNH CÔNG 100% QUA ZALO */}
-      {zaloSentSuccessData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-4 text-xs border border-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-sm shadow-xs">
-                  Zalo
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      Đã Kích Hoạt Zalo Đến Khách Hàng
-                      <CheckCircle className="w-4 h-4 text-emerald-600 inline" />
+      {/* MODAL SOẠN VÀ GỬI TIN NHẮN ZALO */}
+      {zaloConfirmCust && canNotify && (() => {
+        const statusInfo = getScheduleStatus(zaloConfirmCust.nextMaintenanceDate);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
+            <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs border border-slate-200">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-black text-xs shrink-0">
+                    Zalo
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                      Thông Báo Bảo Dưỡng Qua Zalo
                     </h3>
-                    {zaloSentSuccessData.isIOS ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 inline-flex items-center gap-1">
-                        <Smartphone className="w-3 h-3 text-indigo-600" /> iPhone/iPad (iOS)
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {zaloConfirmCust.customerName} &bull;{' '}
+                      <span className="font-mono font-semibold text-slate-700">
+                        {zaloConfirmCust.phoneNumber || 'Chưa có SĐT'}
                       </span>
-                    ) : zaloSentSuccessData.isAndroid ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1">
-                        <Smartphone className="w-3 h-3 text-emerald-600" /> Android Mobile
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200 inline-flex items-center gap-1">
-                        <Laptop className="w-3 h-3 text-blue-600" /> Laptop / Máy tính
-                      </span>
-                    )}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    {zaloSentSuccessData.customer.customerName} &bull; SĐT: <strong className="text-blue-700 font-mono">{zaloSentSuccessData.displayPhone}</strong>
-                  </p>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setZaloSentSuccessData(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* 1. Dành cho Mobile (iOS & Android) */}
-            <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 rounded-xl space-y-2 text-slate-800">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 font-bold text-emerald-900 text-xs">
-                  <Smartphone className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Dành Cho Điện Thoại (iOS &amp; Android):</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={handleShareMobileZalo}
-                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[11px] inline-flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer"
-                    title="Mở menu chia sẻ trực tiếp của điện thoại để gửi thẳng vào Zalo"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>Chia Sẻ Zalo (Mobile)</span>
-                  </button>
-                </div>
-              </div>
-              <p className="text-[11px] text-emerald-900/90 leading-relaxed">
-                📱 Ứng dụng Zalo trên điện thoại (iPhone/Android) đã được kích hoạt. Bạn chỉ cần <strong>chạm vào khung chat &rarr; chạm &quot;Dán&quot; trên bàn phím &rarr; bấm Gửi</strong>. Lời nhắn đã được lưu sẵn trong bộ nhớ tạm!
-              </p>
-            </div>
-
-            {/* 2. Dành cho Laptop / Máy tính */}
-            <div className="p-3 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl space-y-2 text-slate-800">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 font-bold text-blue-900 text-xs">
-                  <Laptop className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Dành Cho Laptop / Máy Tính (Windows &amp; Mac):</span>
-                </div>
-                <a
-                  href="/Zalo-Auto-Send-3TGE.bat"
-                  download="Zalo-Auto-Send-3TGE.bat"
-                  className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-[11px] inline-flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer"
-                  title="Tải trợ lý chạy ngầm tự động dán và bấm gửi phím Enter cho Zalo PC"
-                >
-                  <Bot className="w-3.5 h-3.5" />
-                  <span>Trợ Lý Auto-Send (.bat)</span>
-                </a>
-              </div>
-              <p className="text-[11px] text-blue-800/90 leading-relaxed">
-                🤖 <strong>Tự động 100%:</strong> Khi bật <strong>Zalo-Auto-Send-3TGE.bat</strong> chạy ngầm trên máy, mỗi khi bấm &quot;Đồng ý&quot;, trợ lý sẽ <strong>tự động đưa Zalo lên trước, tự dán (Ctrl+V) và tự nhấn Gửi (Enter)</strong> ngay lập tức!
-              </p>
-              <p className="text-[10.5px] text-slate-600">
-                👉 <strong>Hoặc bấm phím tắt:</strong> Nhấn <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono font-bold text-blue-800">Ctrl + V</kbd> rồi nhấn <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded font-mono font-bold text-blue-800">Enter</kbd> trong cửa sổ Zalo.
-              </p>
-            </div>
-
-            {/* Khung tin nhắn đã sao chép & nút sao chép lại */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-slate-600 font-medium text-[11px]">
-                <span>Nội dung lời nhắn nhắc lịch:</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(zaloSentSuccessData.message);
-                    setCopiedMessage(true);
-                    setTimeout(() => setCopiedMessage(false), 2000);
-                  }}
-                  className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 font-semibold cursor-pointer bg-blue-50 px-2 py-0.5 rounded transition"
+                  onClick={handleCloseZaloModal}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition shrink-0"
+                  title="Đóng"
                 >
-                  {copiedMessage ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-600" />
-                      <span className="text-emerald-700 font-bold">Đã sao chép!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>Sao chép lại</span>
-                    </>
-                  )}
+                  <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 font-sans text-slate-700 leading-relaxed text-[11.5px] select-all max-h-32 overflow-y-auto">
-                {zaloSentSuccessData.message}
-              </div>
-            </div>
 
-            {/* Nút hành động trực tiếp nếu trình duyệt chặn hoặc cần mở lại */}
-            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={zaloSentSuccessData.zaloUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold rounded-lg text-xs inline-flex items-center gap-1.5 transition"
-                  title="Mở lại Zalo nếu chưa hiện lên"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Mở lại Zalo ({zaloSentSuccessData.phone})</span>
-                </a>
-                <a
-                  href="https://chat.zalo.me/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs inline-flex items-center gap-1 transition"
-                  title="Mở Zalo Web trên trình duyệt"
-                >
-                  <span>Zalo Web</span>
-                </a>
-                <a
-                  href={`sms:${zaloSentSuccessData.phone}?body=${encodeURIComponent(zaloSentSuccessData.message)}`}
-                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs inline-flex items-center gap-1 transition"
-                  title="Gửi qua SMS dự phòng nếu khách hàng chưa có Zalo"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
-                  <span>SMS Dự phòng</span>
-                </a>
+              {/* Tình trạng bảo dưỡng */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-[11px]">
+                <span className="text-slate-600 font-semibold">Tình trạng:</span>
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  <span className={`px-2 py-0.5 rounded border font-bold text-[10px] ${statusInfo.badgeColor || 'bg-slate-100 text-slate-700 border-slate-200'}`}>
+                    {statusInfo.text}
+                  </span>
+                  {zaloConfirmCust.nextMaintenanceDate && (
+                    <span className="text-slate-600 font-medium">
+                      Hạn: {formatDateVN(zaloConfirmCust.nextMaintenanceDate)}
+                      {statusInfo.sub ? ` (${statusInfo.sub})` : ''}
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setZaloSentSuccessData(null)}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs transition cursor-pointer shadow-xs"
-              >
-                Đã gửi xong / Đóng
-              </button>
+              {/* Nội dung tin nhắn soạn sẵn & nút copy */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="zalo-draft-textarea" className="font-bold text-slate-700 text-[11px]">
+                    Nội dung tin nhắn:
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleCopyZaloDraft}
+                    disabled={!zaloDraftMessage.trim()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold text-[11px] transition cursor-pointer disabled:opacity-50"
+                  >
+                    {copiedMessage ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="text-emerald-700">Đã copy</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy tin nhắn</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <textarea
+                  id="zalo-draft-textarea"
+                  rows={4}
+                  value={zaloDraftMessage}
+                  onChange={(e) => setZaloDraftMessage(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y"
+                />
+              </div>
+
+              {/* Thông báo kết quả / lỗi */}
+              {zaloStatusFeedback && (
+                <div
+                  className={`p-3 rounded-xl border text-[11.5px] font-semibold flex items-start gap-2 ${
+                    zaloStatusFeedback.type === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {zaloStatusFeedback.type === 'error' ? (
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{zaloStatusFeedback.text}</span>
+                </div>
+              )}
+
+              {/* Chỉ gồm nút Đóng và nút Gửi tin nhắn cho khách hàng */}
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleCloseZaloModal}
+                  className="px-4 py-2 border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold rounded-lg text-xs transition cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSendZalo}
+                  disabled={isSendingZalo || !zaloConfirmCust.phoneNumber || !zaloDraftMessage.trim()}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer disabled:opacity-50 active:scale-95"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isSendingZalo ? 'Đang mở Zalo...' : 'Gửi tin nhắn cho khách hàng'}</span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Toast thông báo thành công */}
       {zaloNotificationSuccess && (
@@ -2078,7 +2043,7 @@ export const MaintenanceView: React.FC = () => {
       {/* Modal In & Xuất Phiếu Bảo Dưỡng A4 (2 Phiếu / 1 Tờ) */}
       <MaintenancePrintModal
         record={printingRecord}
-        isOpen={Boolean(printingRecord)}
+        isOpen={Boolean(printingRecord) && canPrintPdf}
         onClose={() => setPrintingRecord(null)}
       />
     </div>

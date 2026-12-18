@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { CustomerPdfDocument } from '../types';
 import { resolvePdfFileData } from '../utils/pdfStorage';
+import { useAuth } from '../context/AuthContext';
 
 // Set worker source to bundled Vite asset, with CDN fallback
 try {
@@ -41,8 +42,11 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   customerId, 
   onClose, 
   onDownload,
-  canDownload = true
+  canDownload = false
 }) => {
+  const { hasPermission } = useAuth();
+  const canViewPdf = hasPermission('customer_pdf_view');
+  const effectiveCanDownload = canDownload && hasPermission('customer_pdf_download');
   const [numPages, setNumPages] = useState<number>(0);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [scale, setScale] = useState<number>(1.2);
@@ -58,6 +62,10 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!effectiveCanDownload && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         setCurrentPage((prev) => Math.min(prev + 1, numPages || 1));
@@ -68,7 +76,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [numPages, onClose]);
+  }, [numPages, onClose, effectiveCanDownload]);
 
   // Convert base64 data to Uint8Array for robust parsing in all browsers
   const getPdfData = (dataStr: string): Uint8Array => {
@@ -88,7 +96,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   // Load PDF Document
   useEffect(() => {
-    if (!doc) {
+    if (!doc || !canViewPdf) {
       setLoading(false);
       return;
     }
@@ -133,7 +141,11 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       } catch (err: any) {
         console.error('Failed to load PDF via PDF.js:', err);
         if (isMounted) {
-          setError('Không thể phân tích dữ liệu PDF. Bạn có thể bấm "Tải về" để mở trực tiếp.');
+          setError(
+            effectiveCanDownload
+              ? 'Không thể phân tích dữ liệu PDF. Bạn có thể bấm "Tải về" để mở trực tiếp.'
+              : 'Không thể phân tích dữ liệu PDF.'
+          );
           setLoading(false);
         }
       }
@@ -148,7 +160,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         pdfDocRef.current = null;
       }
     };
-  }, [doc, customerId]);
+  }, [doc, customerId, canViewPdf, effectiveCanDownload]);
 
   // Render Page onto Canvas
   useEffect(() => {
@@ -216,12 +228,13 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     };
   }, [currentPage, scale, rotation, loading]);
 
-  if (!doc) return null;
+  if (!doc || !canViewPdf) return null;
 
   const isInvoice = doc.category === 'invoice';
   const isCoCq = doc.category === 'co_cq' || doc.category === 'co' || doc.category === 'cq';
 
   const handleDownload = () => {
+    if (!effectiveCanDownload) return;
     const fileSource = resolvedData || doc.fileData;
     if (onDownload) {
       onDownload({ ...doc, fileData: fileSource });
@@ -236,6 +249,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   };
 
   const handleOpenNewTab = () => {
+    if (!effectiveCanDownload) return;
     try {
       const fileSource = resolvedData || doc.fileData;
       if (!fileSource) return;
@@ -353,7 +367,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             </button>
 
             {/* Download */}
-            {canDownload ? (
+            {effectiveCanDownload ? (
               <button
                 type="button"
                 onClick={handleDownload}
@@ -404,7 +418,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 </p>
               </div>
               <div className="flex items-center justify-center gap-2 pt-2">
-                {canDownload ? (
+                {effectiveCanDownload ? (
                   <>
                     <button
                       type="button"

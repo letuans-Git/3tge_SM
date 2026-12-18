@@ -17,6 +17,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useAuth } from '../context/AuthContext';
 
 interface DashboardProps {
   onNavigateToTab: (tab: 'customers' | 'maintenance' | 'inventory' | 'cashflow' | 'reports') => void;
@@ -25,6 +26,11 @@ interface DashboardProps {
 
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
   const { customers, maintenanceRecords, cashTransactions, inventory } = useData();
+  const { hasPermission } = useAuth();
+  const canViewDashboard = hasPermission('dashboard_view');
+  const canViewCustomers = hasPermission('customer_view');
+  const canCreateCustomer = canViewCustomers && hasPermission('customer_create');
+  const canViewMaintenance = hasPermission('maintenance_schedule_view') || hasPermission('maintenance_record_view');
 
   // Active (non-disabled) customers
   const activeCustomers = customers.filter(c => !c.isDisabled);
@@ -295,6 +301,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
     { label: 'Ngừng hoạt động', count: customers.filter(c => c.status === 'Ngừng hoạt động').length, color: 'bg-rose-500', text: 'text-rose-700', bgLight: 'bg-rose-50' },
   ];
 
+  if (!canViewDashboard) return null;
+
   return (
     <div className="space-y-3 sm:space-y-3.5">
       {/* Top Banner Notice */}
@@ -313,20 +321,24 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => onNavigateToTab('customers')}
-              className="px-3 py-1.5 rounded-lg bg-white text-emerald-800 text-xs font-bold shadow-xs hover:bg-emerald-50 transition flex items-center gap-1.5"
-            >
-              <Users className="w-3.5 h-3.5 text-emerald-600" />
-              Thêm Khách Hàng
-            </button>
-            <button
-              onClick={() => onNavigateToTab('maintenance')}
-              className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600/90 text-white text-xs font-semibold border border-emerald-500/40 transition flex items-center gap-1.5"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
-              Xem Lịch Bảo Trì ({overdueSystems + soonSystems})
-            </button>
+            {canCreateCustomer && (
+              <button
+                onClick={() => onNavigateToTab('customers')}
+                className="px-3 py-1.5 rounded-lg bg-white text-emerald-800 text-xs font-bold shadow-xs hover:bg-emerald-50 transition flex items-center gap-1.5"
+              >
+                <Users className="w-3.5 h-3.5 text-emerald-600" />
+                Thêm Khách Hàng
+              </button>
+            )}
+            {canViewMaintenance && (
+              <button
+                onClick={() => onNavigateToTab('maintenance')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600/90 text-white text-xs font-semibold border border-emerald-500/40 transition flex items-center gap-1.5"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-amber-300" />
+                Xem Lịch Bảo Trì ({overdueSystems + soonSystems})
+              </button>
+            )}
           </div>
         </div>
 
@@ -338,8 +350,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
         {/* Total Customers */}
         <div 
-          onClick={() => onNavigateToTab('customers')}
-          className="bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs hover:shadow-md transition cursor-pointer group"
+          onClick={canViewCustomers ? () => onNavigateToTab('customers') : undefined}
+          className={`bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs transition group ${canViewCustomers ? 'hover:shadow-md cursor-pointer' : ''}`}
         >
           <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-semibold text-slate-500">Tổng khách hàng</span>
@@ -350,9 +362,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
           <div className="text-xl sm:text-2xl font-extrabold text-slate-800 leading-tight">
             {totalCustomers}
           </div>
-          <p className="text-[10px] text-emerald-600 font-medium mt-0.5 flex items-center gap-1 leading-tight">
-            <ArrowUpRight className="w-3 h-3" /> Quản lý hồ sơ điện tử
-          </p>
+          {canViewCustomers && (
+            <p className="text-[10px] text-emerald-600 font-medium mt-0.5 flex items-center gap-1 leading-tight">
+              <ArrowUpRight className="w-3 h-3" /> Quản lý hồ sơ điện tử
+            </p>
+          )}
         </div>
 
         {/* Total Installed Capacity */}
@@ -373,8 +387,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
 
         {/* Active vs Need Check Systems */}
         <div 
-          onClick={() => onNavigateToTab('customers')}
-          className="bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs hover:shadow-md transition cursor-pointer"
+          onClick={canViewCustomers ? () => onNavigateToTab('customers') : undefined}
+          className={`bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs transition ${canViewCustomers ? 'hover:shadow-md cursor-pointer' : ''}`}
         >
           <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-semibold text-slate-500">Đang hoạt động tốt</span>
@@ -393,8 +407,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
 
         {/* Maintenance Urgent Alert */}
         <div 
-          onClick={() => onNavigateToTab('maintenance')}
-          className="bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs hover:shadow-md transition cursor-pointer"
+          onClick={canViewMaintenance ? () => onNavigateToTab('maintenance') : undefined}
+          className={`bg-white px-3 py-2 sm:py-2.5 rounded-lg border border-slate-200 shadow-2xs transition ${canViewMaintenance ? 'hover:shadow-md cursor-pointer' : ''}`}
         >
           <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-semibold text-slate-500">Bảo trì đến hạn / quá hạn</span>
@@ -429,12 +443,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
               </div>
             </div>
           </div>
-          <button
-            onClick={() => onNavigateToTab('customers')}
-            className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline px-2 py-1"
-          >
-            Chi tiết hợp đồng →
-          </button>
+          {canViewCustomers && (
+            <button
+              onClick={() => onNavigateToTab('customers')}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline px-2 py-1"
+            >
+              Chi tiết hợp đồng →
+            </button>
+          )}
         </div>
       </div>
 

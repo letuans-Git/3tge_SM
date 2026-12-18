@@ -13,8 +13,10 @@ import { LoginView } from './components/LoginView';
 import { PhoneCall, ShieldCheck, Sun } from 'lucide-react';
 import { SolarLogo } from './components/SolarLogo';
 
+const TAB_ORDER: NavTab[] = ['customers', 'dashboard', 'maintenance', 'inventory', 'cashflow', 'catalog', 'reports'];
+
 function MainApp() {
-  const { currentUser, loadingAuth } = useAuth();
+  const { currentUser, loadingAuth, hasPermission, getUserPermissions, logout } = useAuth();
   const { isOnline } = useData();
   const [currentTab, setCurrentTab] = useState<NavTab>('customers');
   const [catalogSubTab, setCatalogSubTab] = useState<CatalogSubTab>('items');
@@ -22,40 +24,89 @@ function MainApp() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const prevUserIdRef = React.useRef<string | null>(null);
 
-  const handleSelectTab = (tab: NavTab, subTab?: CatalogSubTab, reportTab?: ReportTabType) => {
-    if (subTab) {
+  const permKey = currentUser
+    ? [...getUserPermissions(currentUser)].sort().join(',')
+    : '';
+
+  const canAccessTab = React.useCallback((tab: NavTab): boolean => {
+    switch (tab) {
+      case 'dashboard':
+        return hasPermission('dashboard_view');
+      case 'customers':
+        return hasPermission('customer_view');
+      case 'maintenance':
+        return hasPermission('maintenance_schedule_view') || hasPermission('maintenance_record_view');
+      case 'inventory':
+        return hasPermission('inventory_view');
+      case 'cashflow':
+        return hasPermission('cashflow_view');
+      case 'catalog':
+        return hasPermission('catalog_view');
+      case 'reports':
+        return hasPermission('reports_view') || hasPermission('customer_pdf_view');
+      default:
+        return false;
+    }
+  }, [currentUser?.id, currentUser?.role, permKey]);
+
+  const firstAllowedTab = React.useMemo<NavTab | null>(() => {
+    if (!currentUser) return null;
+    return TAB_ORDER.find(t => canAccessTab(t)) ?? null;
+  }, [currentUser, canAccessTab]);
+
+  const handleSelectTab = React.useCallback((tab: NavTab, subTab?: CatalogSubTab, reportTab?: ReportTabType) => {
+    if (!canAccessTab(tab)) return;
+    if (subTab && tab === 'catalog') {
       setCatalogSubTab(subTab);
     }
-    if (reportTab) {
-      setReportsSubTab(reportTab);
+    if (tab === 'reports') {
+      const canViewReports = hasPermission('reports_view');
+      const canViewPdf = hasPermission('customer_pdf_view');
+      if (reportTab === 'documents') {
+        setReportsSubTab(canViewPdf ? 'documents' : 'ontime');
+      } else if (reportTab) {
+        setReportsSubTab(canViewReports ? reportTab : 'documents');
+      } else {
+        setReportsSubTab(canViewReports ? 'ontime' : 'documents');
+      }
     }
     setCurrentTab(tab);
-  };
+  }, [canAccessTab, currentUser?.id, currentUser?.role, permKey]);
 
   // Lắng nghe sự kiện chuyển tab từ các modul (ví dụ mở nhanh Danh mục Nhà cung cấp hoặc Thống kê chứng từ)
   React.useEffect(() => {
     const handleNavEvent = (e: Event) => {
       const customEvent = e as CustomEvent<{ tab: NavTab; subTab?: CatalogSubTab; reportTab?: ReportTabType }>;
       if (customEvent.detail?.tab) {
-        if (customEvent.detail.reportTab) {
-          setReportsSubTab(customEvent.detail.reportTab);
-        }
-        handleSelectTab(customEvent.detail.tab, customEvent.detail.subTab);
+        handleSelectTab(customEvent.detail.tab, customEvent.detail.subTab, customEvent.detail.reportTab);
       }
     };
     window.addEventListener('navigate-tab', handleNavEvent);
     return () => window.removeEventListener('navigate-tab', handleNavEvent);
-  }, []);
+  }, [handleSelectTab]);
 
-  // When user signs in or switches accounts, default directly to customer management
+  // When user signs in, switches accounts, or has permissions changed, route strictly to an allowed tab
   React.useEffect(() => {
-    if (currentUser?.id && currentUser.id !== prevUserIdRef.current) {
-      setCurrentTab('customers');
-      prevUserIdRef.current = currentUser.id;
-    } else if (!currentUser) {
+    if (!currentUser?.id) {
       prevUserIdRef.current = null;
+      return;
     }
-  }, [currentUser?.id]);
+    const isNewLogin = currentUser.id !== prevUserIdRef.current;
+    if (isNewLogin) {
+      prevUserIdRef.current = currentUser.id;
+      if (firstAllowedTab) {
+        if (firstAllowedTab === 'reports') {
+          setReportsSubTab(hasPermission('reports_view') ? 'ontime' : 'documents');
+        }
+        setCurrentTab(firstAllowedTab);
+      }
+    } else if (firstAllowedTab && !canAccessTab(currentTab)) {
+      if (firstAllowedTab === 'reports') {
+        setReportsSubTab(hasPermission('reports_view') ? 'ontime' : 'documents');
+      }
+      setCurrentTab(firstAllowedTab);
+    }
+  }, [currentUser?.id, permKey, firstAllowedTab, canAccessTab, currentTab]);
 
   if (loadingAuth) {
     return (
@@ -83,15 +134,36 @@ function MainApp() {
       />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 pb-10">
-        {currentTab === 'dashboard' && (
-          <Dashboard onNavigateToTab={(tab) => setCurrentTab(tab as NavTab)} />
+        {!firstAllowedTab ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-8 text-center max-w-lg mx-auto shadow-2xs space-y-3 my-10">
+            <div className="w-12 h-12 bg-amber-100 text-amber-700 rounded-xl flex items-center justify-center mx-auto">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <h2 className="text-base font-bold text-slate-800">Tài khoản chưa được cấp quyền truy cập</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Tài khoản của bạn hiện chưa được Quản trị viên phân quyền sử dụng phân hệ nào. Vui lòng liên hệ Quản trị viên để được cấp quyền phù hợp.
+            </p>
+            <button
+              type="button"
+              onClick={logout}
+              className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition"
+            >
+              Đăng xuất
+            </button>
+          </div>
+        ) : (
+          <>
+            {currentTab === 'dashboard' && canAccessTab('dashboard') && (
+              <Dashboard onNavigateToTab={(tab) => handleSelectTab(tab as NavTab)} />
+            )}
+            {currentTab === 'customers' && canAccessTab('customers') && <CustomersView />}
+            {currentTab === 'maintenance' && canAccessTab('maintenance') && <MaintenanceView />}
+            {currentTab === 'inventory' && canAccessTab('inventory') && <InventoryView />}
+            {currentTab === 'cashflow' && canAccessTab('cashflow') && <CashFlowView />}
+            {currentTab === 'catalog' && canAccessTab('catalog') && <CatalogView initialSubTab={catalogSubTab} />}
+            {currentTab === 'reports' && canAccessTab('reports') && <ReportsView initialReportTab={reportsSubTab} />}
+          </>
         )}
-        {currentTab === 'customers' && <CustomersView />}
-        {currentTab === 'maintenance' && <MaintenanceView />}
-        {currentTab === 'inventory' && <InventoryView />}
-        {currentTab === 'cashflow' && <CashFlowView />}
-        {currentTab === 'catalog' && <CatalogView initialSubTab={catalogSubTab} />}
-        {currentTab === 'reports' && <ReportsView initialReportTab={reportsSubTab} />}
       </main>
 
       {/* Compact Clean Footer */}

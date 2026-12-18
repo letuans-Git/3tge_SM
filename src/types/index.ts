@@ -113,6 +113,7 @@ export interface MaintenanceRecord {
   imageAfter?: string;
   inspectionResult: string;
   recommendations: string;
+  scheduledDueDate?: string; // Original scheduled maintenance due date (YYYY-MM-DD) when ticket was created
   nextScheduledDate: string; // +180 days calculated automatically
   createdAt: string;
 }

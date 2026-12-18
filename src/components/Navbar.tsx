@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Users, 
   CalendarClock, 
@@ -45,12 +45,46 @@ export const Navbar: React.FC<NavbarProps> = ({
   setMobileMenuOpen,
   isOnline
 }) => {
-  const { currentUser, users, logout, switchUserAccount, hasRole, hasPermission } = useAuth();
+  const { currentUser, users, logout, hasPermission } = useAuth();
   const [isUserMgmtOpen, setIsUserMgmtOpen] = useState(false);
   const [catalogDropdownOpen, setCatalogDropdownOpen] = useState(false);
   const [reportsDropdownOpen, setReportsDropdownOpen] = useState(false);
   const dropdownTimeoutRef = React.useRef<any>(null);
   const reportsTimeoutRef = React.useRef<any>(null);
+
+  const canViewDashboard = hasPermission('dashboard_view');
+  const canViewReports = hasPermission('reports_view');
+  const canViewPdf = hasPermission('customer_pdf_view');
+  const canAccessMaintenance = hasPermission('maintenance_schedule_view') || hasPermission('maintenance_record_view');
+  const canViewUsers = hasPermission('users_view');
+  const canManageUsers = canViewUsers || hasPermission('roles_configure');
+
+  useEffect(() => {
+    if (!canManageUsers && isUserMgmtOpen) {
+      setIsUserMgmtOpen(false);
+    }
+  }, [canManageUsers, isUserMgmtOpen]);
+
+  const canShowNavItem = (id: NavTab): boolean => {
+    switch (id) {
+      case 'dashboard':
+        return canViewDashboard;
+      case 'customers':
+        return hasPermission('customer_view');
+      case 'maintenance':
+        return canAccessMaintenance;
+      case 'inventory':
+        return hasPermission('inventory_view');
+      case 'cashflow':
+        return hasPermission('cashflow_view');
+      case 'catalog':
+        return hasPermission('catalog_view');
+      case 'reports':
+        return canViewReports || canViewPdf;
+      default:
+        return false;
+    }
+  };
 
   const handleMouseEnterCatalog = () => {
     if (dropdownTimeoutRef.current) clearTimeout(dropdownTimeoutRef.current);
@@ -108,8 +142,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Logo & Brand */}
             <div className="flex items-center gap-3">
               <div 
-                onClick={() => onSelectTab('dashboard')} 
-                className="flex items-center gap-2.5 cursor-pointer group"
+                onClick={() => { if (canViewDashboard) onSelectTab('dashboard'); }} 
+                className={`flex items-center gap-2.5 group ${canViewDashboard ? 'cursor-pointer' : 'cursor-default'}`}
               >
                 <img 
                   src="/logo-vuong.png" 
@@ -133,7 +167,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Desktop Navigation Links (Checked with dynamic granular permission) */}
             <nav className="hidden lg:flex items-center gap-1">
               {navItems.map((item) => {
-                if (!hasPermission(item.requiredPerm)) {
+                if (!canShowNavItem(item.id)) {
                   return null;
                 }
                 const isActive = currentTab === item.id;
@@ -226,7 +260,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       <button
                         onClick={() => {
-                          onSelectTab('reports');
+                          onSelectTab('reports', undefined, canViewReports ? 'ontime' : 'documents');
                           setReportsDropdownOpen(false);
                         }}
                         className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold transition-all ${
@@ -236,7 +270,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         }`}
                       >
                         <span className={isActive ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
-                        <span>{item.label}</span>
+                        <span>{canViewReports ? item.label : 'Hóa đơn mua vào NCC'}</span>
                         <ChevronDown className={`w-3.5 h-3.5 transition-transform text-slate-400 ${reportsDropdownOpen ? 'rotate-180 text-emerald-600' : ''}`} />
                       </button>
 
@@ -244,81 +278,89 @@ export const Navbar: React.FC<NavbarProps> = ({
                       {reportsDropdownOpen && (
                         <div className="absolute top-full left-0 mt-1 w-72 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-50 animate-in fade-in slide-in-from-top-1 duration-150">
                           <div className="px-3 py-1.5 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
-                            <span>Báo Cáo & Thống Kê 3TGE</span>
-                            <span className="text-[9px] font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
-                              Chứng từ PDF
-                            </span>
+                            <span>{canViewReports ? 'Báo Cáo & Thống Kê 3TGE' : 'Chứng Từ Hóa Đơn 3TGE'}</span>
+                            {canViewPdf && (
+                              <span className="text-[9px] font-bold text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                                Chứng từ PDF
+                              </span>
+                            )}
                           </div>
 
                           {/* Nổi bật: Thư mục Hóa Đơn Mua Vào NCC theo tháng */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'documents');
-                              setReportsDropdownOpen(false);
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-amber-800 hover:bg-amber-50/70 flex items-center gap-2.5 transition border-b border-slate-50"
-                          >
-                            <div className="p-1.5 bg-amber-100 text-amber-800 rounded-lg shrink-0">
-                              <FolderOpen className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                                <span>Thư Mục HĐ Mua Vào NCC</span>
-                                <span className="text-[9px] font-bold text-amber-800 bg-amber-100/70 px-1 rounded border border-amber-300">
-                                  Theo tháng
-                                </span>
+                          {canViewPdf && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectTab('reports', undefined, 'documents');
+                                setReportsDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-amber-800 hover:bg-amber-50/70 flex items-center gap-2.5 transition border-b border-slate-50"
+                            >
+                              <div className="p-1.5 bg-amber-100 text-amber-800 rounded-lg shrink-0">
+                                <FolderOpen className="w-4 h-4" />
                               </div>
-                              <div className="text-[10px] text-slate-500 font-normal">
-                                Mỗi tháng 1 thư mục hóa đơn mua vào từ nhà cung cấp
+                              <div>
+                                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                                  <span>Thư Mục HĐ Mua Vào NCC</span>
+                                  <span className="text-[9px] font-bold text-amber-800 bg-amber-100/70 px-1 rounded border border-amber-300">
+                                    Theo tháng
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-normal">
+                                  Mỗi tháng 1 thư mục hóa đơn mua vào từ nhà cung cấp
+                                </div>
                               </div>
-                            </div>
-                          </button>
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'ontime');
-                              setReportsDropdownOpen(false);
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
-                          >
-                            <CalendarClock className="w-4 h-4 text-emerald-600" />
-                            <div>
-                              <div className="font-bold text-slate-800">1. Đúng Hạn & Quá Hạn Bảo Dưỡng</div>
-                              <div className="text-[10px] text-slate-400 font-normal">Cảnh báo trạm quá hạn, chu kỳ +180 ngày</div>
-                            </div>
-                          </button>
+                          {canViewReports && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectTab('reports', undefined, 'ontime');
+                                  setReportsDropdownOpen(false);
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
+                              >
+                                <CalendarClock className="w-4 h-4 text-emerald-600" />
+                                <div>
+                                  <div className="font-bold text-slate-800">1. Đúng Hạn & Quá Hạn Bảo Dưỡng</div>
+                                  <div className="text-[10px] text-slate-400 font-normal">Cảnh báo trạm quá hạn, chu kỳ +180 ngày</div>
+                                </div>
+                              </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'technician');
-                              setReportsDropdownOpen(false);
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
-                          >
-                            <UserCheck className="w-4 h-4 text-emerald-600" />
-                            <div>
-                              <div className="font-bold text-slate-800">2. Năng Suất Kỹ Thuật Viên</div>
-                              <div className="text-[10px] text-slate-400 font-normal">Số phiếu hoàn thành & đang xử lý</div>
-                            </div>
-                          </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectTab('reports', undefined, 'technician');
+                                  setReportsDropdownOpen(false);
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
+                              >
+                                <UserCheck className="w-4 h-4 text-emerald-600" />
+                                <div>
+                                  <div className="font-bold text-slate-800">2. Năng Suất Kỹ Thuật Viên</div>
+                                  <div className="text-[10px] text-slate-400 font-normal">Số phiếu hoàn thành & đang xử lý</div>
+                                </div>
+                              </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'brands');
-                              setReportsDropdownOpen(false);
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
-                          >
-                            <BarChart3 className="w-4 h-4 text-emerald-600" />
-                            <div>
-                              <div className="font-bold text-slate-800">3. Hãng Thiết Bị & Công Suất</div>
-                              <div className="text-[10px] text-slate-400 font-normal">Thống kê Inverter, Pin lưu trữ & KW</div>
-                            </div>
-                          </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectTab('reports', undefined, 'brands');
+                                  setReportsDropdownOpen(false);
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:text-emerald-700 hover:bg-emerald-50/60 flex items-center gap-2.5 transition"
+                              >
+                                <BarChart3 className="w-4 h-4 text-emerald-600" />
+                                <div>
+                                  <div className="font-bold text-slate-800">3. Hãng Thiết Bị & Công Suất</div>
+                                  <div className="text-[10px] text-slate-400 font-normal">Thống kê Inverter, Pin lưu trữ & KW</div>
+                                </div>
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -359,7 +401,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               {/* User Management & Permissions button for Admins or users with permission */}
-              {(currentUser?.role === 'admin' || hasPermission('users_view') || hasPermission('roles_configure')) && (
+              {canManageUsers && (
                 <button
                   onClick={() => setIsUserMgmtOpen(true)}
                   className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold transition shadow-2xs"
@@ -421,7 +463,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <PWAInstallButton />
               </div>
 
-              {(currentUser?.role === 'admin' || hasPermission('users_view') || hasPermission('roles_configure')) && (
+              {canManageUsers && (
                 <button
                   onClick={() => {
                     setMobileMenuOpen(false);
@@ -430,13 +472,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-emerald-50 text-emerald-800 font-bold rounded-lg border border-emerald-300 text-xs"
                 >
                   <Users className="w-4 h-4 text-emerald-600" />
-                  Quản Lý Người Dùng & Phân Quyền ({users.length} Users)
+                  Quản Lý Người Dùng & Phân Quyền{canViewUsers ? ` (${users.length} Users)` : ''}
                 </button>
               )}
 
               <div className="space-y-1">
                 {navItems.map((item) => {
-                  if (!hasPermission(item.requiredPerm)) {
+                  if (!canShowNavItem(item.id)) {
                     return null;
                   }
                   const isActive = currentTab === item.id;
@@ -513,7 +555,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <div key={item.id} className="space-y-1">
                         <button
                           onClick={() => {
-                            onSelectTab('reports');
+                            onSelectTab('reports', undefined, canViewReports ? 'ontime' : 'documents');
                             setMobileMenuOpen(false);
                           }}
                           className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-semibold transition ${
@@ -524,41 +566,45 @@ export const Navbar: React.FC<NavbarProps> = ({
                         >
                           <div className="flex items-center gap-3">
                             <span className={isActive ? 'text-emerald-600' : 'text-slate-400'}>{item.icon}</span>
-                            <span>{item.label}</span>
+                            <span>{canViewReports ? item.label : 'Hóa đơn mua vào NCC'}</span>
                           </div>
                           <ChevronRight className="w-4 h-4 text-slate-400" />
                         </button>
 
                         {/* Indented Subcategories for Reports on Mobile */}
                         <div className="pl-6 pr-2 py-1 space-y-1 border-l-2 border-indigo-200 ml-4">
-                          <button
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'documents');
-                              setMobileMenuOpen(false);
-                            }}
-                            className="w-full flex items-center justify-between py-1.5 px-2 text-xs font-bold text-amber-800 hover:bg-amber-50/80 bg-amber-50/50 rounded transition"
-                          >
-                            <span className="flex items-center gap-2">
-                              <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
-                              <span>Thư Mục HĐ Mua Vào NCC</span>
-                            </span>
-                            <span className="text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded font-extrabold border border-amber-200">
-                              Theo Tháng
-                            </span>
-                          </button>
-                          <button
-                            onClick={() => {
-                              onSelectTab('reports', undefined, 'ontime');
-                              setMobileMenuOpen(false);
-                            }}
-                            className="w-full flex items-center justify-between py-1.5 px-2 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-slate-50 rounded"
-                          >
-                            <span className="flex items-center gap-2">
-                              <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
-                              Báo Cáo Bảo Dưỡng
-                            </span>
-                            <ChevronRight className="w-3 h-3 text-slate-300" />
-                          </button>
+                          {canViewPdf && (
+                            <button
+                              onClick={() => {
+                                onSelectTab('reports', undefined, 'documents');
+                                setMobileMenuOpen(false);
+                              }}
+                              className="w-full flex items-center justify-between py-1.5 px-2 text-xs font-bold text-amber-800 hover:bg-amber-50/80 bg-amber-50/50 rounded transition"
+                            >
+                              <span className="flex items-center gap-2">
+                                <FolderOpen className="w-3.5 h-3.5 text-amber-600" />
+                                <span>Thư Mục HĐ Mua Vào NCC</span>
+                              </span>
+                              <span className="text-[9px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded font-extrabold border border-amber-200">
+                                Theo Tháng
+                              </span>
+                            </button>
+                          )}
+                          {canViewReports && (
+                            <button
+                              onClick={() => {
+                                onSelectTab('reports', undefined, 'ontime');
+                                setMobileMenuOpen(false);
+                              }}
+                              className="w-full flex items-center justify-between py-1.5 px-2 text-xs font-semibold text-slate-600 hover:text-emerald-700 hover:bg-slate-50 rounded"
+                            >
+                              <span className="flex items-center gap-2">
+                                <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
+                                Báo Cáo Bảo Dưỡng
+                              </span>
+                              <ChevronRight className="w-3 h-3 text-slate-300" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -605,10 +651,12 @@ export const Navbar: React.FC<NavbarProps> = ({
       </header>
 
       {/* User Management & Permission Matrix Modal */}
-      <UserManagementModal
-        isOpen={isUserMgmtOpen}
-        onClose={() => setIsUserMgmtOpen(false)}
-      />
+      {isUserMgmtOpen && canManageUsers && (
+        <UserManagementModal
+          isOpen={isUserMgmtOpen}
+          onClose={() => setIsUserMgmtOpen(false)}
+        />
+      )}
     </>
   );
 };

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { 
   collection, 
   onSnapshot, 
@@ -43,53 +43,63 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const SESSION_STORAGE_KEY = '3tge_authenticated_user_id';
 
+const buildEmptyRoleDefinitions = (): Record<string, RoleDefinition> => ({
+  admin: {
+    ...SYSTEM_ROLE_DEFINITIONS.admin,
+    defaultPermissions: [...SYSTEM_ROLE_DEFINITIONS.admin.defaultPermissions]
+  },
+  technician: {
+    ...SYSTEM_ROLE_DEFINITIONS.technician,
+    defaultPermissions: []
+  },
+  cskh: {
+    ...SYSTEM_ROLE_DEFINITIONS.cskh,
+    defaultPermissions: []
+  }
+});
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
-  const [roleDefinitions, setRoleDefinitions] = useState<Record<string, RoleDefinition>>(SYSTEM_ROLE_DEFINITIONS);
+  const [roleDefinitions, setRoleDefinitions] = useState<Record<string, RoleDefinition>>(buildEmptyRoleDefinitions);
+  const usersLoadedRef = useRef(false);
+  const rolesLoadedRef = useRef(false);
 
-  // Synchronize dynamic role permissions from Firestore 'system_roles' collection
+  const finishLoadingIfReady = () => {
+    if (usersLoadedRef.current && rolesLoadedRef.current) {
+      setLoadingAuth(false);
+    }
+  };
+
+  // Synchronize dynamic role permissions from Firestore 'system_roles' collection (fail-closed)
   useEffect(() => {
     const unsubRoles = onSnapshot(collection(db, 'system_roles'), (snap) => {
+      const loaded = buildEmptyRoleDefinitions();
       if (!snap.empty) {
-        const loaded: Record<string, RoleDefinition> = { ...SYSTEM_ROLE_DEFINITIONS };
         snap.forEach(d => {
           const data = d.data();
-          if (loaded[d.id]) {
+          if (d.id === 'admin') {
+            loaded.admin = {
+              ...loaded.admin,
+              defaultPermissions: [...SYSTEM_ROLE_DEFINITIONS.admin.defaultPermissions]
+            };
+          } else if (loaded[d.id]) {
             loaded[d.id] = {
               ...loaded[d.id],
-              defaultPermissions: data.defaultPermissions || loaded[d.id].defaultPermissions
+              defaultPermissions: Array.isArray(data.defaultPermissions) ? data.defaultPermissions : []
             };
           }
         });
-        setRoleDefinitions(loaded);
-        try {
-          localStorage.setItem('3tge_roles_seeded', 'true');
-        } catch {
-          // ignore
-        }
-      } else if (typeof window !== 'undefined' && localStorage.getItem('3tge_roles_seeded') !== 'true') {
-        // Initialize default roles in firestore once
-        Object.entries(SYSTEM_ROLE_DEFINITIONS).forEach(async ([roleKey, def]) => {
-          try {
-            await setDoc(doc(db, 'system_roles', roleKey), {
-              role: def.role,
-              name: def.name,
-              defaultPermissions: def.defaultPermissions
-            });
-          } catch (e) {
-            console.warn('Initial role seed note:', e);
-          }
-        });
-        try {
-          localStorage.setItem('3tge_roles_seeded', 'true');
-        } catch {
-          // ignore
-        }
       }
+      setRoleDefinitions(loaded);
+      rolesLoadedRef.current = true;
+      finishLoadingIfReady();
     }, (err) => {
       console.warn('system_roles listener warning:', err);
+      setRoleDefinitions(buildEmptyRoleDefinitions());
+      rolesLoadedRef.current = true;
+      finishLoadingIfReady();
     });
 
     return () => unsubRoles();
@@ -109,7 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Restore session if user ID is saved in localStorage
       const savedUserId = localStorage.getItem(SESSION_STORAGE_KEY);
-      if (savedUserId && userList.length > 0) {
+      if (savedUserId) {
         const found = userList.find(u => u.id === savedUserId);
         if (found) {
           if (found.status === 'INACTIVE') {
@@ -124,14 +134,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.removeItem(SESSION_STORAGE_KEY);
           setCurrentUser(null);
         }
-      } else if (!savedUserId) {
+      } else {
         setCurrentUser(null);
       }
 
-      setLoadingAuth(false);
+      usersLoadedRef.current = true;
+      finishLoadingIfReady();
     }, (error) => {
       console.error('Firestore users listener error:', error);
-      setLoadingAuth(false);
+      usersLoadedRef.current = true;
+      finishLoadingIfReady();
     });
 
     return () => unsub();
@@ -175,7 +187,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    if (targetUser.password && targetUser.password !== cleanPassword) {
+    if (!targetUser.password || targetUser.password !== cleanPassword) {
       return { success: false, message: 'Mật khẩu không chính xác! Vui lòng kiểm tra lại.' };
     }
 
@@ -190,6 +202,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const switchUserAccount = (userId: string) => {
+    if (!currentUser || currentUser.role !== 'admin') return;
     const target = users.find(u => u.id === userId);
     if (target && target.status !== 'INACTIVE') {
       setCurrentUser(target);
@@ -211,6 +224,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (!adminData.password.trim() || adminData.password.trim().length < 3) {
       return { success: false, message: 'Mật khẩu phải có ít nhất 3 ký tự!' };
+    }
+
+    try {
+      const existingUsers = await getDocs(collection(db, 'users'));
+      if (!existingUsers.empty) {
+        return { success: false, message: 'Hệ thống đã có tài khoản quản trị! Vui lòng đăng nhập.' };
+      }
+    } catch {
+      return { success: false, message: 'Không thể xác minh trạng thái hệ thống trên Cloud Firestore!' };
     }
 
     const newId = `user_${Date.now()}`;
@@ -237,10 +259,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const createUser = async (userData: Omit<UserProfile, 'id'>): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser || !hasPermission('users_create')) {
+      return { success: false, message: 'Bạn không có quyền tạo tài khoản người dùng!' };
+    }
+
     const cleanUsername = userData.username.trim().toLowerCase().replace(/\s+/g, '');
+    const cleanPassword = userData.password?.trim() || '';
     
     if (!cleanUsername) {
       return { success: false, message: 'Tên đăng nhập không hợp lệ!' };
+    }
+    if (!cleanPassword || cleanPassword.length < 3) {
+      return { success: false, message: 'Mật khẩu phải có ít nhất 3 ký tự!' };
+    }
+
+    if (currentUser.role !== 'admin') {
+      if (userData.role === 'admin') {
+        return { success: false, message: 'Chỉ Quản trị viên (Admin) mới được phép tạo tài khoản Admin!' };
+      }
+      const callerPerms = getUserPermissions(currentUser);
+      const effectivePerms = Array.isArray(userData.permissions)
+        ? userData.permissions
+        : (roleDefinitions[userData.role]?.defaultPermissions || []);
+      if (effectivePerms.some(p => !callerPerms.includes(p))) {
+        return { success: false, message: 'Bạn không thể cấp quyền vượt quá quyền hạn hiện tại của chính mình!' };
+      }
     }
 
     // Check existing in memory
@@ -269,11 +312,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       status: userData.status || 'ACTIVE',
       phone: userData.phone?.trim() || '',
       email: userData.email?.trim() || '',
-      password: userData.password?.trim() || '123456',
+      password: cleanPassword,
       createdAt: new Date().toISOString()
     };
 
-    if (userData.permissions && userData.permissions.length > 0) {
+    if (userData.role !== 'admin' && Array.isArray(userData.permissions)) {
       newUser.permissions = userData.permissions;
     }
 
@@ -286,6 +329,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateUser = async (id: string, updates: Partial<UserProfile>): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser || !hasPermission('users_edit')) {
+      return { success: false, message: 'Bạn không có quyền chỉnh sửa tài khoản người dùng!' };
+    }
+
+    const targetUser = users.find(u => u.id === id);
+    const hasPermissionsKey = 'permissions' in updates;
+    const nextRole = updates.role ?? targetUser?.role ?? 'technician';
+
+    if (currentUser.role !== 'admin') {
+      if (targetUser?.role === 'admin' || updates.role === 'admin') {
+        return { success: false, message: 'Chỉ Quản trị viên (Admin) mới được phép chỉnh sửa hoặc gán vai trò Admin!' };
+      }
+      if (id === currentUser.id && ((updates.role && updates.role !== currentUser.role) || hasPermissionsKey)) {
+        return { success: false, message: 'Bạn không thể tự thay đổi vai trò hoặc quyền hạn của chính mình!' };
+      }
+      const nextPerms = hasPermissionsKey ? updates.permissions : targetUser?.permissions;
+      const effectivePerms = Array.isArray(nextPerms)
+        ? nextPerms
+        : (roleDefinitions[nextRole]?.defaultPermissions || []);
+      const callerPerms = getUserPermissions(currentUser);
+      if (effectivePerms.some(p => !callerPerms.includes(p))) {
+        return { success: false, message: 'Bạn không thể cấp quyền vượt quá quyền hạn hiện tại của chính mình!' };
+      }
+    }
+
     try {
       const payload: Record<string, any> = {
         updatedAt: new Date().toISOString()
@@ -307,6 +375,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      if (nextRole === 'admin') {
+        payload.permissions = deleteField();
+      }
+
       await updateDoc(doc(db, 'users', id), payload);
 
       // Create clean local update representation
@@ -314,30 +386,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!localUpdates.password || !localUpdates.password.trim()) {
         delete localUpdates.password;
       }
-      if (localUpdates.permissions === undefined) {
+      if (!hasPermissionsKey || localUpdates.permissions === undefined) {
         delete localUpdates.permissions;
       }
 
-      setUsers(prev => prev.map(u => {
-        if (u.id === id) {
-          const next = { ...u, ...localUpdates, updatedAt: payload.updatedAt };
-          if (updates.permissions === undefined) {
-            delete next.permissions;
-          }
-          return next;
+      const applyLocal = (u: UserProfile): UserProfile => {
+        const next: UserProfile = { ...u, ...localUpdates, updatedAt: payload.updatedAt };
+        if ((hasPermissionsKey && updates.permissions === undefined) || next.role === 'admin') {
+          delete next.permissions;
         }
-        return u;
-      }));
+        return next;
+      };
 
-      if (currentUser?.id === id) {
-        setCurrentUser(prev => {
-          if (!prev) return null;
-          const next = { ...prev, ...localUpdates, updatedAt: payload.updatedAt };
-          if (updates.permissions === undefined) {
-            delete next.permissions;
-          }
-          return next;
-        });
+      setUsers(prev => prev.map(u => (u.id === id ? applyLocal(u) : u)));
+
+      if (currentUser.id === id) {
+        setCurrentUser(prev => (prev ? applyLocal(prev) : null));
       }
       return { success: true };
     } catch (e: any) {
@@ -346,8 +410,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteUser = async (id: string): Promise<{ success: boolean; message?: string }> => {
-    if (currentUser?.id === id) {
+    if (!currentUser || !hasPermission('users_delete')) {
+      return { success: false, message: 'Bạn không có quyền xóa tài khoản người dùng!' };
+    }
+    if (currentUser.id === id) {
       return { success: false, message: 'Bạn không thể tự xóa tài khoản đang đăng nhập của chính mình!' };
+    }
+    const targetUser = users.find(u => u.id === id);
+    if (currentUser.role !== 'admin' && targetUser?.role === 'admin') {
+      return { success: false, message: 'Chỉ Quản trị viên (Admin) mới được phép xóa tài khoản Admin!' };
     }
     try {
       await deleteDoc(doc(db, 'users', id));
@@ -359,6 +430,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateRolePermissions = async (role: UserRole, permissions: PermissionAction[]): Promise<{ success: boolean; message?: string }> => {
+    if (!currentUser || !hasPermission('roles_configure')) {
+      return { success: false, message: 'Bạn không có quyền cấu hình ma trận phân quyền!' };
+    }
+    if (role === 'admin') {
+      return { success: false, message: 'Không thể thay đổi quyền mặc định của vai trò Quản trị viên (Admin)!' };
+    }
+    if (currentUser.role !== 'admin') {
+      const callerPerms = getUserPermissions(currentUser);
+      if (permissions.some(p => !callerPerms.includes(p))) {
+        return { success: false, message: 'Bạn không thể cấp cho vai trò những quyền mà chính bạn không sở hữu!' };
+      }
+    }
     try {
       await setDoc(doc(db, 'system_roles', role), {
         role,
@@ -379,17 +462,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const getUserPermissions = (user?: UserProfile | null): PermissionAction[] => {
-    const target = user || currentUser;
+    const target = user !== undefined ? user : currentUser;
     if (!target) return [];
-    
-    // If user has specific custom override permissions, use them
-    if (target.permissions && target.permissions.length > 0) {
+    if (target.role === 'admin') {
+      return [...SYSTEM_ROLE_DEFINITIONS.admin.defaultPermissions];
+    }
+
+    // If user has explicit custom override permissions (including empty array []), use them strictly
+    if (Array.isArray(target.permissions)) {
       return target.permissions;
     }
 
-    // Otherwise use role group defaults
-    const roleDef = roleDefinitions[target.role] || SYSTEM_ROLE_DEFINITIONS[target.role];
-    return roleDef ? roleDef.defaultPermissions : [];
+    // Otherwise use role group permissions loaded from Firestore (fail-closed if missing)
+    const roleDef = roleDefinitions[target.role];
+    return roleDef && Array.isArray(roleDef.defaultPermissions) ? roleDef.defaultPermissions : [];
   };
 
   const hasRole = (allowedRoles: UserRole[]) => {

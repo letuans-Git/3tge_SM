@@ -29,7 +29,8 @@ import {
   ChevronRight,
   ZoomIn,
   ZoomOut,
-  RotateCw
+  RotateCw,
+  Lock
 } from 'lucide-react';
 import { Customer, InverterItem, BatteryItem, SolarBrand, InverterBrand, BatteryBrand, SystemStatus, WindTurbineItem, CustomerPdfDocument } from '../types';
 import { compressImage } from '../utils/imageCompressor';
@@ -88,6 +89,9 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
   const { suppliers } = useData();
   const { hasPermission } = useAuth();
+  const canSubmitCustomer = initialData ? hasPermission('customer_edit') : hasPermission('customer_create');
+  const canViewPdf = hasPermission('customer_pdf_view');
+  const canDownloadPdf = hasPermission('customer_pdf_download');
   const defaultDistributor = React.useMemo(() => {
     return suppliers.find(s => s.name?.toUpperCase() === 'HTPRO189')?.name || suppliers[0]?.name || 'HTPRO189';
   }, [suppliers]);
@@ -414,7 +418,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     files: FileList | File[] | null,
     category: 'invoice' | 'co_cq' | 'other' = 'invoice'
   ) => {
-    if (!files || files.length === 0) return;
+    if (!canViewPdf || !files || files.length === 0) return;
     const fileArray = Array.from(files);
 
     const validFiles: File[] = [];
@@ -487,10 +491,12 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   };
 
   const handleRemovePdf = (id: string) => {
+    if (!canViewPdf) return;
     setPdfDocuments(prev => prev.filter(d => d.id !== id));
   };
 
   const handleDownloadPdf = async (doc: CustomerPdfDocument) => {
+    if (!canViewPdf || !canDownloadPdf) return;
     try {
       let fileData = doc.fileData;
       if (!fileData || fileData.length < 50) {
@@ -513,6 +519,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmitCustomer) return;
     if (!customerName.trim()) {
       setErrorMsg('Vui lòng nhập tên khách hàng!');
       return;
@@ -572,7 +579,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         status,
         notes: notes.trim(),
         images,
-        pdfDocuments
+        pdfDocuments: !canViewPdf && initialData ? (initialData.pdfDocuments || []) : pdfDocuments
       });
 
       onClose();
@@ -583,7 +590,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || !canSubmitCustomer) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
@@ -1642,6 +1649,13 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 </span>
               </div>
 
+              {!canViewPdf ? (
+                <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-lg flex items-center gap-2 text-xs text-amber-800 font-medium">
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Bạn chưa được cấp quyền xem hoặc tải file Hóa đơn & CO/CQ. Vui lòng liên hệ Quản trị viên để được phân quyền.</span>
+                </div>
+              ) : (
+                <>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                 {/* Cột 1: File PDF Hóa Đơn (Hóa đơn GTGT, Phiếu xuất kho...) - Chọn & lưu nhiều file */}
                 <div className="border border-indigo-200 bg-white rounded-lg p-2 flex flex-col justify-between min-h-[120px] shadow-2xs space-y-1.5">
@@ -1680,14 +1694,16 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                             >
                               <Eye className="w-3 h-3" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadPdf(doc)}
-                              title="Tải tệp về máy"
-                              className="p-1 rounded text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                            </button>
+                            {canDownloadPdf && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPdf(doc)}
+                                title="Tải tệp về máy"
+                                className="p-1 rounded text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleRemovePdf(doc.id)}
@@ -1773,14 +1789,16 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                             >
                               <Eye className="w-3 h-3" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadPdf(doc)}
-                              title="Tải tệp về máy"
-                              className="p-1 rounded text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                            </button>
+                            {canDownloadPdf && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPdf(doc)}
+                                title="Tải tệp về máy"
+                                className="p-1 rounded text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleRemovePdf(doc.id)}
@@ -1859,6 +1877,8 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                   />
                 </label>
               </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -2095,11 +2115,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 
       {/* Lightbox Modal for PDF Preview (Using Canvas / PDF.js compatible with all browsers) */}
       <PdfViewerModal
-        doc={previewPdf}
+        doc={canViewPdf ? previewPdf : null}
         customerId={initialData?.id}
         onClose={() => setPreviewPdf(null)}
         onDownload={handleDownloadPdf}
-        canDownload={hasPermission('customer_pdf_download')}
+        canDownload={canViewPdf && canDownloadPdf}
       />
     </div>
   );

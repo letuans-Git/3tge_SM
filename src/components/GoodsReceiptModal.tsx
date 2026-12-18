@@ -53,7 +53,8 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     generateNextReceiptCode, 
     recordGoodsReceipt 
   } = useData();
-  const { currentUser } = useAuth();
+  const { currentUser, hasPermission } = useAuth();
+  const canImport = hasPermission('inventory_import');
 
   // Receipt meta states
   const [receiptCode, setReceiptCode] = useState('');
@@ -236,6 +237,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
 
   // Submit Handler
   const handleSubmit = async (andPrint: boolean = false) => {
+    if (!canImport) return;
     if (!supplierName.trim()) {
       setErrorMessage('Vui lòng chọn hoặc nhập tên nhà cung cấp!');
       return;
@@ -303,7 +305,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || !canImport) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs overflow-y-auto">

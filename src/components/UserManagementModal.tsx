@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Users, 
   UserPlus, 
@@ -45,11 +45,21 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
     deleteUser, 
     roleDefinitions, 
     updateRolePermissions,
-    getUserPermissions
+    getUserPermissions,
+    hasPermission
   } = useAuth();
+
+  const isAdmin = currentUser?.role === 'admin';
+  const canViewUsers = hasPermission('users_view');
+  const canCreateUsers = hasPermission('users_create');
+  const canEditUsers = hasPermission('users_edit');
+  const canDeleteUsers = hasPermission('users_delete');
+  const canConfigureRoles = hasPermission('roles_configure');
+  const canOpen = canViewUsers || canConfigureRoles;
+  const callerPerms = getUserPermissions(currentUser);
   
-  // Default to 'users' tab as requested
-  const [activeTab, setActiveTab] = useState<'users' | 'matrix'>('users');
+  // Default to an allowed tab
+  const [activeTab, setActiveTab] = useState<'users' | 'matrix'>(() => (canViewUsers ? 'users' : 'matrix'));
 
   // Search & Filter
   const [searchKeyword, setSearchKeyword] = useState('');
@@ -81,14 +91,40 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   const [selectedRoleKey, setSelectedRoleKey] = useState<UserRole>('technician');
   const [matrixDraft, setMatrixDraft] = useState<Record<UserRole, PermissionAction[]>>({
     admin: [...SYSTEM_ROLE_DEFINITIONS.admin.defaultPermissions],
-    technician: [...(roleDefinitions.technician?.defaultPermissions || SYSTEM_ROLE_DEFINITIONS.technician.defaultPermissions)],
-    cskh: [...(roleDefinitions.cskh?.defaultPermissions || SYSTEM_ROLE_DEFINITIONS.cskh.defaultPermissions)],
+    technician: [...(Array.isArray(roleDefinitions.technician?.defaultPermissions) ? roleDefinitions.technician.defaultPermissions : [])],
+    cskh: [...(Array.isArray(roleDefinitions.cskh?.defaultPermissions) ? roleDefinitions.cskh.defaultPermissions : [])],
   });
   const [savingMatrix, setSavingMatrix] = useState(false);
 
-  if (!isOpen) return null;
+  // Always sync matrixDraft with live Firestore roleDefinitions when opening or when roles update
+  useEffect(() => {
+    if (isOpen) {
+      setMatrixDraft({
+        admin: [...SYSTEM_ROLE_DEFINITIONS.admin.defaultPermissions],
+        technician: [...(Array.isArray(roleDefinitions.technician?.defaultPermissions) ? roleDefinitions.technician.defaultPermissions : [])],
+        cskh: [...(Array.isArray(roleDefinitions.cskh?.defaultPermissions) ? roleDefinitions.cskh.defaultPermissions : [])],
+      });
+    }
+  }, [isOpen, roleDefinitions]);
+
+  // Keep activeTab & form state aligned with current permissions
+  useEffect(() => {
+    if (!isOpen) return;
+    if (activeTab === 'users' && !canViewUsers && canConfigureRoles) {
+      setActiveTab('matrix');
+    } else if (activeTab === 'matrix' && !canConfigureRoles && canViewUsers) {
+      setActiveTab('users');
+    }
+    if (isAddMode && (editingUserId ? !canEditUsers : !canCreateUsers)) {
+      setIsAddMode(false);
+      setEditingUserId(null);
+    }
+  }, [isOpen, activeTab, canViewUsers, canConfigureRoles, isAddMode, editingUserId, canEditUsers, canCreateUsers]);
+
+  if (!isOpen || !canOpen) return null;
 
   const handleOpenAdd = () => {
+    if (!canCreateUsers) return;
     setEditingUserId(null);
     setUsername('');
     setPassword('');
@@ -98,7 +134,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
     setStatus('ACTIVE');
     setPhone('');
     setEmail('');
-    setCustomPerms([...(roleDefinitions.technician?.defaultPermissions || [])]);
+    setCustomPerms([]);
     setEnableCustomPerms(false);
     setErrorMsg('');
     setSuccessMsg('');
@@ -106,6 +142,8 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleOpenEdit = (u: UserProfile) => {
+    if (!canEditUsers) return;
+    if (!isAdmin && u.role === 'admin') return;
     setEditingUserId(u.id);
     setUsername(u.username);
     setPassword('');
@@ -115,12 +153,12 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
     setStatus(u.status || 'ACTIVE');
     setPhone(u.phone || '');
     setEmail(u.email || '');
-    if (u.permissions && u.permissions.length > 0) {
+    if (u.role !== 'admin' && Array.isArray(u.permissions)) {
       setEnableCustomPerms(true);
       setCustomPerms([...u.permissions]);
     } else {
       setEnableCustomPerms(false);
-      setCustomPerms([...(roleDefinitions[u.role]?.defaultPermissions || [])]);
+      setCustomPerms([]);
     }
     setErrorMsg('');
     setSuccessMsg('');
@@ -129,6 +167,14 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
   const handleUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingUserId ? !canEditUsers : !canCreateUsers) {
+      setErrorMsg('Bạn không có quyền thực hiện thao tác này!');
+      return;
+    }
+    if (!isAdmin && role === 'admin') {
+      setErrorMsg('Chỉ Quản trị viên (Admin) mới được phép gán vai trò Admin!');
+      return;
+    }
     if (!username.trim() || !fullName.trim()) {
       setErrorMsg('Vui lòng điền đầy đủ tên đăng nhập và họ tên!');
       return;
@@ -142,7 +188,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
     setIsSubmitting(true);
     setErrorMsg('');
 
-    const permsPayload = enableCustomPerms ? customPerms : undefined;
+    const permsPayload = role !== 'admin' && enableCustomPerms ? customPerms : undefined;
 
     if (editingUserId) {
       const res = await updateUser(editingUserId, {
@@ -184,6 +230,8 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleDelete = (u: UserProfile) => {
+    if (!canDeleteUsers) return;
+    if (!isAdmin && u.role === 'admin') return;
     if (u.id === currentUser?.id) {
       setErrorMsg('Bạn không thể tự xóa tài khoản của chính mình!');
       setTimeout(() => setErrorMsg(''), 4000);
@@ -194,7 +242,8 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleConfirmDelete = async () => {
-    if (!userToDelete) return;
+    if (!userToDelete || !canDeleteUsers) return;
+    if (!isAdmin && userToDelete.role === 'admin') return;
     setIsDeleting(true);
     setDeleteError('');
     try {
@@ -216,9 +265,11 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
   // Matrix Permission toggle for role
   const handleToggleMatrixPerm = (actionId: PermissionAction) => {
-    if (selectedRoleKey === 'admin') return; // Admin has full permissions
+    if (!canConfigureRoles || selectedRoleKey === 'admin') return; // Admin has full permissions
 
     const currentRolePerms = matrixDraft[selectedRoleKey] || [];
+    if (!isAdmin && !callerPerms.includes(actionId)) return;
+
     let updated: PermissionAction[];
     if (currentRolePerms.includes(actionId)) {
       updated = currentRolePerms.filter(p => p !== actionId);
@@ -233,15 +284,17 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleToggleGroupInMatrix = (groupActions: PermissionAction[]) => {
-    if (selectedRoleKey === 'admin') return;
+    if (!canConfigureRoles || selectedRoleKey === 'admin') return;
     const current = matrixDraft[selectedRoleKey] || [];
-    const allSelected = groupActions.every(a => current.includes(a));
+    const allowedActions = isAdmin ? groupActions : groupActions.filter(a => callerPerms.includes(a));
+    if (allowedActions.length === 0) return;
+    const allSelected = allowedActions.every(a => current.includes(a));
 
     let updated: PermissionAction[];
     if (allSelected) {
-      updated = current.filter(a => !groupActions.includes(a));
+      updated = current.filter(a => !allowedActions.includes(a));
     } else {
-      const toAdd = groupActions.filter(a => !current.includes(a));
+      const toAdd = allowedActions.filter(a => !current.includes(a));
       updated = [...current, ...toAdd];
     }
 
@@ -252,12 +305,17 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleSaveMatrix = async () => {
+    if (!canConfigureRoles || selectedRoleKey === 'admin') return;
     setSavingMatrix(true);
     setSuccessMsg('');
     setErrorMsg('');
 
     try {
-      await updateRolePermissions(selectedRoleKey, matrixDraft[selectedRoleKey]);
+      const res = await updateRolePermissions(selectedRoleKey, matrixDraft[selectedRoleKey] || []);
+      if (!res.success) {
+        setErrorMsg(res.message || 'Lỗi lưu phân quyền');
+        return;
+      }
       setSuccessMsg(`Đã lưu thành công bảng phân quyền cho vai trò "${SYSTEM_ROLE_DEFINITIONS[selectedRoleKey].name}" lên Firestore!`);
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (e: any) {
@@ -268,9 +326,11 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
   };
 
   const handleResetToDefault = () => {
+    if (!canConfigureRoles || selectedRoleKey === 'admin') return;
+    const defaults = SYSTEM_ROLE_DEFINITIONS[selectedRoleKey].defaultPermissions;
     setMatrixDraft(prev => ({
       ...prev,
-      [selectedRoleKey]: [...SYSTEM_ROLE_DEFINITIONS[selectedRoleKey].defaultPermissions]
+      [selectedRoleKey]: isAdmin ? [...defaults] : defaults.filter(p => callerPerms.includes(p))
     }));
   };
 
@@ -321,36 +381,40 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
         {/* Tab Switcher */}
         <div className="flex items-center gap-2 px-5 pt-3 border-b border-slate-200 bg-white shrink-0">
-          <button
-            onClick={() => setActiveTab('users')}
-            className={`pb-2.5 px-3 font-bold flex items-center gap-1.5 border-b-2 text-xs transition ${
-              activeTab === 'users'
-                ? 'border-emerald-600 text-emerald-700'
-                : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            Danh Sách Người Dùng ({users.length} Tài Khoản)
-          </button>
+          {canViewUsers && (
+            <button
+              onClick={() => setActiveTab('users')}
+              className={`pb-2.5 px-3 font-bold flex items-center gap-1.5 border-b-2 text-xs transition ${
+                activeTab === 'users'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              Danh Sách Người Dùng ({users.length} Tài Khoản)
+            </button>
+          )}
 
-          <button
-            onClick={() => setActiveTab('matrix')}
-            className={`pb-2.5 px-3 font-bold flex items-center gap-1.5 border-b-2 text-xs transition ${
-              activeTab === 'matrix'
-                ? 'border-emerald-600 text-emerald-700'
-                : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            <Sliders className="w-4 h-4" />
-            Ma Trận Phân Quyền Vai Trò ({PERMISSION_GROUPS.length} Nhóm Quyền)
-          </button>
+          {canConfigureRoles && (
+            <button
+              onClick={() => setActiveTab('matrix')}
+              className={`pb-2.5 px-3 font-bold flex items-center gap-1.5 border-b-2 text-xs transition ${
+                activeTab === 'matrix'
+                  ? 'border-emerald-600 text-emerald-700'
+                  : 'border-transparent text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <Sliders className="w-4 h-4" />
+              Ma Trận Phân Quyền Vai Trò ({PERMISSION_GROUPS.length} Nhóm Quyền)
+            </button>
+          )}
         </div>
 
         {/* Body content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           
           {/* TAB 1: USERS LIST (Thêm - Sửa - Xóa) */}
-          {activeTab === 'users' && (
+          {activeTab === 'users' && canViewUsers && (
             <div className="space-y-4">
               {!isAddMode ? (
                 <div className="space-y-3.5">
@@ -422,13 +486,15 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                       </div>
                     </div>
 
-                    <button
-                      onClick={handleOpenAdd}
-                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 shadow-2xs transition"
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      <span>+ Thêm Người Dùng Mới</span>
-                    </button>
+                    {canCreateUsers && (
+                      <button
+                        onClick={handleOpenAdd}
+                        className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg flex items-center justify-center gap-1.5 shadow-2xs transition"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>+ Thêm Người Dùng Mới</span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Table of Users */}
@@ -455,7 +521,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                         ) : (
                           filteredUsers.map(u => {
                             const perms = getUserPermissions(u);
-                            const isCustom = u.permissions && u.permissions.length > 0;
+                            const isCustom = u.role !== 'admin' && Array.isArray(u.permissions);
                             const isCurrent = currentUser?.id === u.id;
                             const isInactive = u.status === 'INACTIVE';
 
@@ -508,14 +574,16 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                                 </td>
                                 <td className="py-2.5 px-3 text-right">
                                   <div className="flex items-center justify-end gap-1">
-                                    <button
-                                      onClick={() => handleOpenEdit(u)}
-                                      className="p-1.5 text-blue-600 hover:bg-blue-50 rounded transition"
-                                      title="Sửa thông tin / đổi mật khẩu"
-                                    >
-                                      <Edit3 className="w-4 h-4" />
-                                    </button>
-                                    {!isCurrent && (
+                                    {canEditUsers && (isAdmin || u.role !== 'admin') && (
+                                      <button
+                                        onClick={() => handleOpenEdit(u)}
+                                        className="p-1.5 text-blue-600 hover:bg-blue-50 rounded transition"
+                                        title="Sửa thông tin / đổi mật khẩu"
+                                      >
+                                        <Edit3 className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                    {!isCurrent && canDeleteUsers && (isAdmin || u.role !== 'admin') && (
                                       <button
                                         type="button"
                                         onClick={() => handleDelete(u)}
@@ -624,16 +692,19 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                       </label>
                       <select
                         value={role}
+                        disabled={!isAdmin && editingUserId === currentUser?.id}
                         onChange={(e) => {
                           const newR = e.target.value as UserRole;
+                          if (!isAdmin && newR === 'admin') return;
                           setRole(newR);
-                          if (!enableCustomPerms) {
-                            setCustomPerms([...(roleDefinitions[newR]?.defaultPermissions || [])]);
+                          if (newR === 'admin') {
+                            setEnableCustomPerms(false);
+                            setCustomPerms([]);
                           }
                         }}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white font-bold text-slate-900"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
                       >
-                        <option value="admin">Quản Trị Viên (Admin - Toàn quyền)</option>
+                        {isAdmin && <option value="admin">Quản Trị Viên (Admin - Toàn quyền)</option>}
                         <option value="technician">Kỹ Thuật Viên (Technician)</option>
                         <option value="cskh">Chăm Sóc Khách Hàng (CSKH / Kế toán)</option>
                       </select>
@@ -676,61 +747,85 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
                   {/* Individual Custom Permission Toggle */}
                   <div className="pt-2 border-t border-slate-200 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="font-bold text-slate-900 text-xs block">
-                          Tùy biến quyền hạn riêng cho tài khoản này
-                        </span>
-                        <p className="text-[10px] text-slate-500">
-                          Nếu bật, tài khoản này sẽ được cấu hình quyền chi tiết riêng biệt thay vì quyền mặc định của vai trò
-                        </p>
+                    {role === 'admin' ? (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-emerald-800 font-semibold">
+                        Vai trò Quản Trị Viên (Admin) luôn có toàn bộ quyền hạn của hệ thống và không áp dụng tùy biến quyền riêng.
                       </div>
-                      <label className="relative inline-flex items-center cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={enableCustomPerms}
-                          onChange={(e) => {
-                            setEnableCustomPerms(e.target.checked);
-                            if (e.target.checked && customPerms.length === 0) {
-                              setCustomPerms([...(roleDefinitions[role]?.defaultPermissions || [])]);
-                            }
-                          }}
-                          className="sr-only peer"
-                        />
-                        <div className="w-9 h-5 bg-slate-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
-                      </label>
-                    </div>
-
-                    {enableCustomPerms && (
-                      <div className="p-3 bg-white rounded-xl border border-slate-200 max-h-60 overflow-y-auto space-y-3">
-                        {PERMISSION_GROUPS.map(g => (
-                          <div key={g.groupId} className="space-y-1.5">
-                            <span className="font-bold text-slate-900 text-[11px] block">{g.groupName}</span>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                              {g.permissions.map(p => {
-                                const checked = customPerms.includes(p.id);
-                                return (
-                                  <label key={p.id} className="flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => {
-                                        if (checked) {
-                                          setCustomPerms(customPerms.filter(x => x !== p.id));
-                                        } else {
-                                          setCustomPerms([...customPerms, p.id]);
-                                        }
-                                      }}
-                                      className="rounded text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5"
-                                    />
-                                    <span className="text-[11px] text-slate-800 font-medium">{p.name}</span>
-                                  </label>
-                                );
-                              })}
-                            </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <span className="font-bold text-slate-900 text-xs block">
+                              Tùy biến quyền hạn riêng cho tài khoản này
+                            </span>
+                            <p className="text-[10px] text-slate-500">
+                              Nếu bật, tài khoản này chỉ được sử dụng đúng các quyền bạn tích chọn bên dưới (không tự động cộng thêm quyền vai trò).
+                            </p>
                           </div>
-                        ))}
-                      </div>
+                          <label className={`relative inline-flex items-center ${!isAdmin && editingUserId === currentUser?.id ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <input
+                              type="checkbox"
+                              disabled={!isAdmin && editingUserId === currentUser?.id}
+                              checked={enableCustomPerms}
+                              onChange={(e) => {
+                                if (!isAdmin && editingUserId === currentUser?.id) return;
+                                setEnableCustomPerms(e.target.checked);
+                              }}
+                              className="sr-only peer"
+                            />
+                            <div className="w-9 h-5 bg-slate-200 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+                          </label>
+                        </div>
+
+                        {enableCustomPerms && (
+                          <div className="p-3 bg-white rounded-xl border border-slate-200 max-h-60 overflow-y-auto space-y-3">
+                            <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 text-[11px]">
+                              <span className="font-bold text-slate-700">
+                                Đã chọn: <span className="text-emerald-700">{customPerms.length}</span> quyền
+                              </span>
+                              {customPerms.length > 0 && (isAdmin || editingUserId !== currentUser?.id) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomPerms([])}
+                                  className="text-[10.5px] font-bold text-rose-600 hover:underline"
+                                >
+                                  Bỏ chọn tất cả
+                                </button>
+                              )}
+                            </div>
+                            {PERMISSION_GROUPS.map(g => (
+                              <div key={g.groupId} className="space-y-1.5">
+                                <span className="font-bold text-slate-900 text-[11px] block">{g.groupName}</span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {g.permissions.map(p => {
+                                    const checked = customPerms.includes(p.id);
+                                    const permDisabled = (!isAdmin && editingUserId === currentUser?.id) || (!isAdmin && !callerPerms.includes(p.id));
+                                    return (
+                                      <label key={p.id} className={`flex items-center gap-2 p-1.5 rounded hover:bg-slate-50 ${permDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
+                                        <input
+                                          type="checkbox"
+                                          disabled={permDisabled}
+                                          checked={checked}
+                                          onChange={() => {
+                                            if (permDisabled) return;
+                                            if (checked) {
+                                              setCustomPerms(customPerms.filter(x => x !== p.id));
+                                            } else {
+                                              setCustomPerms([...customPerms, p.id]);
+                                            }
+                                          }}
+                                          className="rounded text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5"
+                                        />
+                                        <span className="text-[11px] text-slate-800 font-medium">{p.name}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
 
@@ -756,7 +851,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
           )}
 
           {/* TAB 2: PERMISSION MATRIX BY ROLE */}
-          {activeTab === 'matrix' && (
+          {activeTab === 'matrix' && canConfigureRoles && (
             <div className="space-y-4">
               {/* Role selector banner */}
               <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -813,6 +908,12 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                 <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 animate-in fade-in">
                   <Check className="w-4 h-4 text-emerald-600" />
                   <span>{successMsg}</span>
+                </div>
+              )}
+              {errorMsg && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-lg text-xs font-semibold flex items-center gap-1.5 animate-in fade-in">
+                  <AlertCircle className="w-4 h-4 text-rose-600" />
+                  <span>{errorMsg}</span>
                 </div>
               )}
 
@@ -877,7 +978,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
                       <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {group.permissions.map((perm) => {
                           const isChecked = rolePerms.includes(perm.id);
-                          const isDisabled = selectedRoleKey === 'admin';
+                          const isDisabled = selectedRoleKey === 'admin' || (!isAdmin && !callerPerms.includes(perm.id));
 
                           return (
                             <label
@@ -931,7 +1032,7 @@ export const UserManagementModal: React.FC<{ isOpen: boolean; onClose: () => voi
       </div>
 
       {/* In-app confirmation dialog for deleting user (eliminates iframe confirm blocks) */}
-      {userToDelete && (
+      {userToDelete && canDeleteUsers && (
         <div className="fixed inset-0 z-60 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden p-5 space-y-4">
             <div className="flex items-start gap-3">

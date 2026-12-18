@@ -132,6 +132,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleExportExcelClick = () => {
+    if (!hasPermission('customer_export')) return;
     try {
       if (!filteredCustomers || filteredCustomers.length === 0) {
         showToast('Không có dữ liệu khách hàng nào để xuất Excel!', 'info');
@@ -146,6 +147,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleOpenAddCustomerModal = () => {
+    if (!hasPermission('customer_create')) return;
     try {
       setEditingCustomer(null);
       setIsModalOpen(true);
@@ -166,6 +168,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleDownloadPdf = async (doc: CustomerPdfDocument) => {
+    if (!hasPermission('customer_pdf_view') || !hasPermission('customer_pdf_download')) return;
     try {
       let fileData = doc.fileData;
       if (!fileData || fileData.length < 50) {
@@ -433,7 +436,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleSendNotification = async () => {
-    if (!notifTarget || selectedChannels.length === 0) return;
+    if (!hasPermission('maintenance_notify_send') || !notifTarget || selectedChannels.length === 0) return;
     setSendingNotif(true);
     await sendMaintenanceNotification(notifTarget, selectedChannels);
     setSendingNotif(false);
@@ -445,7 +448,7 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleConfirmSendZalo = () => {
-    if (!notifTarget) return;
+    if (!hasPermission('maintenance_notify_send') || !notifTarget) return;
     const cust = notifTarget;
     
     // Chuẩn hóa số điện thoại: loại bỏ ký tự lạ, chuyển đầu số 84 thành 0 nếu có
@@ -584,13 +587,13 @@ export const CustomersView: React.FC = () => {
   };
 
   const handleConfirmDisable = async () => {
-    if (!disablingCustomer) return;
+    if (!hasPermission('customer_disable') || !disablingCustomer) return;
     await disableCustomer(disablingCustomer.id, disableReason);
     setDisablingCustomer(null);
   };
 
   const handleConfirmHardDelete = async () => {
-    if (!deletingCustomer) return;
+    if (!hasPermission('customer_delete') || !deletingCustomer) return;
     if (!deletingCustomer.isDisabled) {
       alert('Chỉ được xóa khách hàng sau khi đã vô hiệu hóa!');
       return;
@@ -600,6 +603,8 @@ export const CustomersView: React.FC = () => {
   };
 
   const provinces = Array.from(new Set(customers.map(c => c.province).filter(Boolean)));
+
+  if (!hasPermission('customer_view')) return null;
 
   return (
     <div className="space-y-2.5">
@@ -692,16 +697,18 @@ export const CustomersView: React.FC = () => {
           )}
 
           {/* Nút tải Trợ lý Zalo PC */}
-          <a
-            href="/Zalo-Auto-Send-3TGE.bat"
-            download="Zalo-Auto-Send-3TGE.bat"
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-800 text-xs font-semibold flex items-center gap-1.5 transition shadow-2xs cursor-pointer active:scale-95"
-            title="Tải công cụ trợ lý chạy ngầm tự động dán (Ctrl+V) và bấm gửi (Enter) vào Zalo PC"
-          >
-            <Bot className="w-3.5 h-3.5 text-blue-600" />
-            <span className="hidden sm:inline">Trợ Lý Auto-Send Zalo</span>
-            <span className="sm:hidden">Auto Zalo</span>
-          </a>
+          {hasPermission('maintenance_notify_send') && (
+            <a
+              href="/Zalo-Auto-Send-3TGE.bat"
+              download="Zalo-Auto-Send-3TGE.bat"
+              className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-800 text-xs font-semibold flex items-center gap-1.5 transition shadow-2xs cursor-pointer active:scale-95"
+              title="Tải công cụ trợ lý chạy ngầm tự động dán (Ctrl+V) và bấm gửi (Enter) vào Zalo PC"
+            >
+              <Bot className="w-3.5 h-3.5 text-blue-600" />
+              <span className="hidden sm:inline">Trợ Lý Auto-Send Zalo</span>
+              <span className="sm:hidden">Auto Zalo</span>
+            </a>
+          )}
 
           {hasPermission('customer_export') && (
             <button
@@ -1327,7 +1334,7 @@ export const CustomersView: React.FC = () => {
       </div>
 
       {/* Customer Form Modal */}
-      {isModalOpen && (
+      {isModalOpen && (editingCustomer ? hasPermission('customer_edit') : hasPermission('customer_create')) && (
         <CustomerFormModal
           isOpen={isModalOpen}
           onClose={() => {
@@ -1337,6 +1344,7 @@ export const CustomersView: React.FC = () => {
           initialData={editingCustomer}
           nextCustomerCode={generateNextCustomerCode()}
           onSubmit={async (data) => {
+            if (editingCustomer ? !hasPermission('customer_edit') : !hasPermission('customer_create')) return;
             try {
               if (editingCustomer) {
                 await updateCustomer(editingCustomer.id, data);
@@ -1665,7 +1673,7 @@ export const CustomersView: React.FC = () => {
       )}
 
       {/* MODAL XÁC NHẬN VÔ HIỆU HÓA KHÁCH HÀNG */}
-      {disablingCustomer && (
+      {disablingCustomer && hasPermission('customer_disable') && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
             <div className="flex items-center gap-3 text-amber-600">
@@ -1716,7 +1724,7 @@ export const CustomersView: React.FC = () => {
       )}
 
       {/* MODAL XÁC NHẬN XÓA VĨNH VIỄN (CHỈ DÀNH CHO KHÁCH HÀNG ĐÃ VÔ HIỆU HÓA) */}
-      {deletingCustomer && (
+      {deletingCustomer && hasPermission('customer_delete') && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-rose-200 space-y-4">
             <div className="flex items-center gap-3 text-rose-600">
@@ -1762,7 +1770,7 @@ export const CustomersView: React.FC = () => {
       )}
 
       {/* QUICK NOTIFICATION SEND MODAL */}
-      {notifTarget && (
+      {notifTarget && hasPermission('maintenance_notify_send') && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
@@ -1853,7 +1861,7 @@ export const CustomersView: React.FC = () => {
       )}
 
       {/* MODAL TRỢ GIÚP ĐẢM BẢO GỬI THÀNH CÔNG 100% QUA ZALO */}
-      {zaloSentSuccessData && (
+      {zaloSentSuccessData && hasPermission('maintenance_notify_send') && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
           <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-4 text-xs border border-slate-200">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -2135,11 +2143,11 @@ export const CustomersView: React.FC = () => {
 
       {/* Lightbox Modal for PDF Viewing in CustomersView (Using Canvas / PDF.js compatible with all browsers) */}
       <PdfViewerModal
-        doc={previewPdfDoc}
+        doc={hasPermission('customer_pdf_view') ? previewPdfDoc : null}
         customerId={viewingCustomer?.id}
         onClose={() => setPreviewPdfDoc(null)}
         onDownload={handleDownloadPdf}
-        canDownload={hasPermission('customer_pdf_download')}
+        canDownload={hasPermission('customer_pdf_view') && hasPermission('customer_pdf_download')}
       />
     </div>
   );

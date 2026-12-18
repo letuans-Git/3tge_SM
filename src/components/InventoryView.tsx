@@ -43,6 +43,11 @@ export const InventoryView: React.FC = () => {
     suppliers
   } = useData();
   const { currentUser, hasPermission } = useAuth();
+  const canViewInventory = hasPermission('inventory_view');
+  const canImport = hasPermission('inventory_import');
+  const canExport = hasPermission('inventory_export');
+  const canExcel = hasPermission('inventory_excel_export');
+  const canManageItem = hasPermission('catalog_item_manage');
 
   // Active tab: 'stock' (Tồn kho) | 'receipts' (Phiếu nhập kho) | 'history' (Lịch sử giao dịch)
   const [activeTab, setActiveTab] = useState<'stock' | 'receipts' | 'history'>('stock');
@@ -120,6 +125,7 @@ export const InventoryView: React.FC = () => {
 
   // Open multi-item Goods Receipt modal
   const handleOpenGoodsReceipt = (item?: InventoryItem) => {
+    if (!canImport) return;
     setPreselectedItemForReceipt(item || null);
     setIsGoodsReceiptModalOpen(true);
   };
@@ -139,7 +145,7 @@ export const InventoryView: React.FC = () => {
 
   // Execute delete goods receipt
   const handleConfirmDeleteReceipt = async () => {
-    if (!deletingReceipt) return;
+    if (!canImport || !deletingReceipt) return;
     const res = await deleteGoodsReceipt(deletingReceipt.id);
     if (res.success) {
       showToast(`Đã xóa phiếu nhập kho [${deletingReceipt.receiptCode}] và hoàn lại số lượng tồn kho.`, 'success');
@@ -151,6 +157,7 @@ export const InventoryView: React.FC = () => {
 
   // --- DELETE INVENTORY ITEM HANDLERS ---
   const handlePromptDeleteItem = (item: InventoryItem) => {
+    if (!canManageItem) return;
     const usage = checkInventoryItemUsage(item);
     setDeletingItemTarget({
       item,
@@ -159,7 +166,7 @@ export const InventoryView: React.FC = () => {
   };
 
   const handleConfirmDeleteItem = async () => {
-    if (!deletingItemTarget) return;
+    if (!canManageItem || !deletingItemTarget) return;
 
     if (deletingItemTarget.usage.isUsed) {
       showToast('Không thể xóa vật tư đã phát sinh giao dịch hoặc đang có tồn kho!', 'error');
@@ -177,7 +184,7 @@ export const InventoryView: React.FC = () => {
   };
 
   const handleForceDeleteItem = async () => {
-    if (!deletingItemTarget) return;
+    if (!canManageItem || !deletingItemTarget) return;
     const res = await deleteInventoryItem(deletingItemTarget.item.id, true);
     if (res.success) {
       showToast(`Đã xóa vật tư [${deletingItemTarget.item.code}] ${deletingItemTarget.item.name}`, 'success');
@@ -190,6 +197,7 @@ export const InventoryView: React.FC = () => {
 
   // Open Export Modal (Xuất kho)
   const handleOpenExportStock = (item?: InventoryItem) => {
+    if (!canExport) return;
     setTransType('OUT');
     if (item) {
       setSelectedItemId(item.id);
@@ -206,6 +214,7 @@ export const InventoryView: React.FC = () => {
 
   const handleCreateExportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canExport) return;
     const item = inventory.find(i => i.id === selectedItemId);
     if (!item) return;
 
@@ -231,6 +240,8 @@ export const InventoryView: React.FC = () => {
     showToast(`Đã xuất kho thành công ${transQuantity} ${item.unit} [${item.code}].`, 'success');
     setIsTransModalOpen(false);
   };
+
+  if (!canViewInventory) return null;
 
   return (
     <div className="space-y-2">
@@ -261,10 +272,10 @@ export const InventoryView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {hasPermission('inventory_excel_export') && (
+          {canExcel && (
             <button
               type="button"
-              onClick={() => exportInventoryToExcel(filteredItems)}
+              onClick={() => { if (canExcel) exportInventoryToExcel(filteredItems); }}
               className="px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1 shadow-2xs cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
@@ -273,7 +284,7 @@ export const InventoryView: React.FC = () => {
           )}
 
           {/* Button: Lập Phiếu Nhập Kho (Hỗ trợ nhập nhiều mặt hàng + in phiếu) */}
-          {hasPermission('inventory_import') && (
+          {canImport && (
             <button
               type="button"
               onClick={() => handleOpenGoodsReceipt()}
@@ -286,7 +297,7 @@ export const InventoryView: React.FC = () => {
           )}
 
           {/* Button: Xuất Kho (PX) */}
-          {hasPermission('inventory_export') && (
+          {canExport && (
             <button
               type="button"
               onClick={() => handleOpenExportStock()}
@@ -505,27 +516,31 @@ export const InventoryView: React.FC = () => {
                         <td className="py-[3px] px-2 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-1">
                             {/* Nút Nhập thêm: Mở modal Nhập kho đa mặt hàng với mặt hàng này */}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenGoodsReceipt(item)}
-                              title="Tạo phiếu nhập kho cho vật tư này (có thể thêm các mặt hàng khác)"
-                              className="p-1 text-teal-700 bg-teal-50 hover:bg-teal-100 rounded transition cursor-pointer"
-                            >
-                              <ArrowDownLeft className="w-3.5 h-3.5" />
-                            </button>
+                            {canImport && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenGoodsReceipt(item)}
+                                title="Tạo phiếu nhập kho cho vật tư này (có thể thêm các mặt hàng khác)"
+                                className="p-1 text-teal-700 bg-teal-50 hover:bg-teal-100 rounded transition cursor-pointer"
+                              >
+                                <ArrowDownLeft className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
                             {/* Nút Xuất kho */}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenExportStock(item)}
-                              title="Xuất kho thiết bị"
-                              className="p-1 text-orange-700 bg-orange-50 hover:bg-orange-100 rounded transition cursor-pointer"
-                            >
-                              <ArrowUpRight className="w-3.5 h-3.5" />
-                            </button>
+                            {canExport && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenExportStock(item)}
+                                title="Xuất kho thiết bị"
+                                className="p-1 text-orange-700 bg-orange-50 hover:bg-orange-100 rounded transition cursor-pointer"
+                              >
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
                             {/* Nút Xóa vật tư tồn kho */}
-                            {hasPermission('catalog_item_manage') && (
+                            {canManageItem && (
                               <button
                                 type="button"
                                 onClick={() => handlePromptDeleteItem(item)}
@@ -579,14 +594,16 @@ export const InventoryView: React.FC = () => {
                 Tổng cộng: <strong className="text-emerald-800">{totalReceiptsAmount.toLocaleString('vi-VN')} VNĐ</strong> ({filteredReceipts.length} phiếu)
               </span>
 
-              <button
-                type="button"
-                onClick={() => handleOpenGoodsReceipt()}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer active:scale-95"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ Lập Phiếu Nhập Kho Mới</span>
-              </button>
+              {canImport && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenGoodsReceipt()}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer active:scale-95"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ Lập Phiếu Nhập Kho Mới</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -701,14 +718,16 @@ export const InventoryView: React.FC = () => {
                             </button>
 
                             {/* Nút Xóa phiếu */}
-                            <button
-                              type="button"
-                              onClick={() => setDeletingReceipt(rc)}
-                              className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
-                              title="Xóa phiếu nhập kho này (hệ thống sẽ tự động trừ lại số lượng tồn kho)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canImport && (
+                              <button
+                                type="button"
+                                onClick={() => { if (canImport) setDeletingReceipt(rc); }}
+                                className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                                title="Xóa phiếu nhập kho này (hệ thống sẽ tự động trừ lại số lượng tồn kho)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -855,7 +874,7 @@ export const InventoryView: React.FC = () => {
       {/* MODAL 1: LẬP PHIẾU NHẬP KHO ĐA MẶT HÀNG (MULTI-ITEM GOODS RECEIPT) */}
       {/* ========================================================================= */}
       <GoodsReceiptModal
-        isOpen={isGoodsReceiptModalOpen}
+        isOpen={isGoodsReceiptModalOpen && canImport}
         onClose={() => setIsGoodsReceiptModalOpen(false)}
         onSavedAndPrint={handleReceiptSavedAndPrint}
         preselectedItem={preselectedItemForReceipt}
@@ -873,7 +892,7 @@ export const InventoryView: React.FC = () => {
       {/* ========================================================================= */}
       {/* MODAL 3: XÁC NHẬN XÓA PHIẾU NHẬP KHO */}
       {/* ========================================================================= */}
-      {deletingReceipt && (
+      {deletingReceipt && canImport && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs">
             <div className="flex items-center gap-3">
@@ -930,7 +949,7 @@ export const InventoryView: React.FC = () => {
       {/* ========================================================================= */}
       {/* MODAL 3B: XÁC NHẬN / RÀNG BUỘC KHI XÓA VẬT TƯ TỒN KHO */}
       {/* ========================================================================= */}
-      {deletingItemTarget && (
+      {deletingItemTarget && canManageItem && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden my-6">
             {deletingItemTarget.usage.isUsed ? (
@@ -1059,7 +1078,7 @@ export const InventoryView: React.FC = () => {
       {/* ========================================================================= */}
       {/* MODAL 4: XUẤT KHO THIẾT BỊ (PX) */}
       {/* ========================================================================= */}
-      {isTransModalOpen && (
+      {isTransModalOpen && canExport && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">

@@ -1,105 +1,180 @@
 # ==============================================================================
-# TRỢ LÝ TỰ ĐỘNG DÁN (Ctrl+V) & GỬI (Enter) TIN NHẮN ZALO PC
-# Công ty 3TGE - Hệ Thống Quản Lý Bảo Trì Điện Mặt Trời
+# TRO LY ZALO PC (CHI MO ZALO DANG CHAY, TIM SDT VA DAN CTRL+V - KHONG BAM GUI)
+# Cong ty 3TGE
 # ==============================================================================
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 
-# Khai báo hàm Win32 để kích hoạt cửa sổ Zalo
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public class Win32Helper {
+public class ZaloWin32Helper {
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    
+
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 }
 "@
 
-Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host "  TRỢ LÝ TỰ ĐỘNG DÁN (Ctrl+V) & GỬI (ENTER) ZALO PC - CÔNG TY 3TGE" -ForegroundColor Yellow
-Write-Host "========================================================================" -ForegroundColor Cyan
-Write-Host " Trạng thái: ĐANG CHẠY NGẦM THEO DÕI..." -ForegroundColor Green
-Write-Host " Mỗi khi bạn bấm [Đồng ý] trên phần mềm Web, công cụ sẽ tự động:" -ForegroundColor White
-Write-Host "   1. Kích hoạt cửa sổ Zalo PC" -ForegroundColor Gray
-Write-Host "   2. Tự động dán nội dung (Ctrl+V)" -ForegroundColor Gray
-Write-Host "   3. Tự động nhấn nút Gửi (Enter)" -ForegroundColor Gray
-Write-Host " (Bạn có thể thu nhỏ cửa sổ này để công cụ chạy ngầm trong suốt ca làm việc)" -ForegroundColor DarkGray
-Write-Host "========================================================================" -ForegroundColor Cyan
+function Send-JsonResponse {
+    param(
+        [System.Net.HttpListenerResponse]$Response,
+        [int]$StatusCode,
+        [hashtable]$Body
+    )
+    $Response.StatusCode = $StatusCode
+    $Response.Headers['Access-Control-Allow-Origin'] = '*'
+    $Response.Headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+    $Response.Headers['Access-Control-Allow-Headers'] = 'Content-Type'
+    $Response.Headers['Access-Control-Allow-Private-Network'] = 'true'
+    $Response.ContentType = 'application/json; charset=utf-8'
+    $json = $Body | ConvertTo-Json -Compress
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+    $Response.ContentLength64 = $bytes.Length
+    $Response.OutputStream.Write($bytes, 0, $bytes.Length)
+    $Response.OutputStream.Close()
+}
 
-$lastProcessedText = ""
+function Focus-RunningZaloWindow {
+    $procs = @(Get-Process -Name 'Zalo' -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+            [ZaloWin32Helper]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
+            [ZaloWin32Helper]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            return $true
+        }
+    }
+    return $false
+}
 
-while ($true) {
-    Start-Sleep -Milliseconds 400
-    try {
-        if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-            $clip = [System.Windows.Forms.Clipboard]::GetText()
-            
-            # Kiểm tra nội dung tin nhắn gửi từ phần mềm bảo trì 3TGE
-            $isTargetMessage = $clip -and (
-                $clip -like "*bảo dưỡng*" -or 
-                $clip -like "*3TGE*" -or 
-                $clip -like "*Kính gửi khách hàng*" -or
-                $clip -like "*điện mặt trời*"
-            )
-            
-            if ($isTargetMessage -and ($clip -ne $lastProcessedText)) {
-                $lastProcessedText = $clip
-                Write-Host "`n[PHÁT HIỆN TIN NHẮN MỚI TỪ PHẦN MỀM]:" -ForegroundColor Green
-                $preview = if ($clip.Length -gt 60) { $clip.Substring(0, 60) + "..." } else { $clip }
-                Write-Host "  -> $preview" -ForegroundColor Gray
-                
-                # Chờ 800ms để link Zalo mở xong từ trình duyệt
-                Start-Sleep -Milliseconds 800
-                
-                # Tìm tiến trình Zalo PC
-                $zaloProcesses = Get-Process -Name "Zalo" -ErrorAction SilentlyContinue
-                $activated = $false
-                
-                if ($zaloProcesses) {
-                    foreach ($p in $zaloProcesses) {
-                        if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
-                            [Win32Helper]::ShowWindow($p.MainWindowHandle, 9) # SW_RESTORE
-                            [Win32Helper]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-                            $activated = $true
-                            break
-                        }
-                    }
+function Test-IsZaloForeground {
+    $fg = [ZaloWin32Helper]::GetForegroundWindow()
+    if ($fg -eq [IntPtr]::Zero) { return $false }
+    [uint32]$fgPid = 0
+    [ZaloWin32Helper]::GetWindowThreadProcessId($fg, [ref]$fgPid) | Out-Null
+    $procs = @(Get-Process -Name 'Zalo' -ErrorAction SilentlyContinue)
+    foreach ($p in $procs) {
+        if ([uint32]$p.Id -eq $fgPid) { return $true }
+    }
+    return $false
+}
+
+$prefix = 'http://127.0.0.1:38472/'
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add($prefix)
+
+try {
+    $listener.Start()
+} catch {
+    Write-Host "[LOI] Khong the khoi dong cong noi bo 38472: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host '========================================================================' -ForegroundColor Cyan
+Write-Host '  TRO LY ZALO PC - CONG TY 3TGE (DANG CHAY TREN 127.0.0.1:38472)' -ForegroundColor Yellow
+Write-Host '========================================================================' -ForegroundColor Cyan
+Write-Host '  Khi bam [Gui tin nhan cho khach hang] tren phan mem:' -ForegroundColor White
+Write-Host '    1. Kiem tra Zalo PC dang mo (neu chua mo se bao loi)' -ForegroundColor Gray
+Write-Host '    2. Hien Zalo PC va tim dung so dien thoai khach hang' -ForegroundColor Gray
+Write-Host '    3. Copy va dan tin nhan (Ctrl+V) vao o chat - KHONG tu bam Gui' -ForegroundColor Gray
+Write-Host '========================================================================' -ForegroundColor Cyan
+
+try {
+    while ($listener.IsListening) {
+        $ctx = $listener.GetContext()
+        $req = $ctx.Request
+        $res = $ctx.Response
+
+        try {
+            if ($req.HttpMethod -eq 'OPTIONS') {
+                $res.StatusCode = 204
+                $res.Headers['Access-Control-Allow-Origin'] = '*'
+                $res.Headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+                $res.Headers['Access-Control-Allow-Headers'] = 'Content-Type'
+                $res.Headers['Access-Control-Allow-Private-Network'] = 'true'
+                $res.OutputStream.Close()
+                continue
+            }
+
+            if ($req.HttpMethod -ne 'POST' -or $req.Url.AbsolutePath -ne '/zalo-prepare') {
+                Send-JsonResponse -Response $res -StatusCode 404 -Body @{ ok = $false; code = 'NOT_FOUND' }
+                continue
+            }
+
+            $reader = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+            $rawBody = $reader.ReadToEnd()
+            $reader.Close()
+
+            $payload = $rawBody | ConvertFrom-Json
+            $cleanPhone = ([string]$payload.phone) -replace '[^0-9]', ''
+            $message = [string]$payload.message
+
+            if ($cleanPhone -notmatch '^\d{8,15}$' -or [string]::IsNullOrWhiteSpace($message)) {
+                Send-JsonResponse -Response $res -StatusCode 400 -Body @{ ok = $false; code = 'INVALID_INPUT' }
+                continue
+            }
+
+            $zaloProcs = @(Get-Process -Name 'Zalo' -ErrorAction SilentlyContinue)
+            if ($zaloProcs.Count -eq 0) {
+                Write-Host "[!] Zalo PC chua mo." -ForegroundColor Red
+                Send-JsonResponse -Response $res -StatusCode 200 -Body @{
+                    ok = $false
+                    code = 'ZALO_NOT_OPEN'
+                    message = 'Bạn hãy mở zalo trước khi gửi tin cho khách'
                 }
-                
-                if (-not $activated) {
-                    # Thử kích hoạt qua WScript.Shell AppActivate
-                    $wscript = New-Object -ComObject WScript.Shell
-                    $activated = $wscript.AppActivate("Zalo")
-                }
-                
-                if ($activated) {
-                    Write-Host "  -> Đã kích hoạt cửa sổ Zalo PC" -ForegroundColor Yellow
-                    Start-Sleep -Milliseconds 600
-                    
-                    # Tự động dán (Ctrl+V)
-                    [System.Windows.Forms.SendKeys]::SendWait("^v")
-                    Write-Host "  -> Đã tự động dán (Ctrl+V)" -ForegroundColor Yellow
-                    Start-Sleep -Milliseconds 400
-                    
-                    # Tự động nhấn Gửi (Enter)
-                    [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-                    Write-Host "  -> ĐÃ TỰ ĐỘNG GỬI (ENTER) THÀNH CÔNG 100%!" -ForegroundColor Cyan
-                    
-                    try { [System.Console]::Beep(1200, 150) } catch {}
-                } else {
-                    Write-Host "  [!] Không tìm thấy cửa sổ Zalo PC đang mở. Vui lòng đảm bảo Zalo PC đã đăng nhập." -ForegroundColor Red
+                continue
+            }
+
+            [System.Windows.Forms.Clipboard]::SetText($message, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+            Focus-RunningZaloWindow | Out-Null
+
+            Start-Process -FilePath ("zalo://conversation?phone=" + $cleanPhone)
+            Start-Sleep -Milliseconds 1200
+
+            $focused = $false
+            for ($i = 0; $i -lt 5; $i++) {
+                Focus-RunningZaloWindow | Out-Null
+                Start-Sleep -Milliseconds 200
+                if (Test-IsZaloForeground) {
+                    $focused = $true
+                    break
                 }
             }
+
+            if (-not $focused) {
+                Write-Host "[!] Khong tim thay cua so Zalo PC dang mo." -ForegroundColor Red
+                Send-JsonResponse -Response $res -StatusCode 200 -Body @{
+                    ok = $false
+                    code = 'ZALO_NOT_OPEN'
+                    message = 'Bạn hãy mở zalo trước khi gửi tin cho khách'
+                }
+                continue
+            }
+
+            [System.Windows.Forms.Clipboard]::SetText($message, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.SendKeys]::SendWait('^v')
+
+            Write-Host "[OK] Da mo Zalo ($cleanPhone) va dan tin nhan. Cho nhan vien bam Gui." -ForegroundColor Green
+            Send-JsonResponse -Response $res -StatusCode 200 -Body @{ ok = $true }
+        } catch {
+            Write-Host "[LOI] $($_.Exception.Message)" -ForegroundColor Red
+            try {
+                Send-JsonResponse -Response $res -StatusCode 500 -Body @{ ok = $false; code = 'ERROR' }
+            } catch {}
         }
-    } catch {
-        # Bỏ qua lỗi tạm thời khi clipboard đang bị ứng dụng khác khóa
     }
+} finally {
+    if ($listener.IsListening) { $listener.Stop() }
+    $listener.Close()
 }

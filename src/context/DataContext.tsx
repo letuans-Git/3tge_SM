@@ -113,7 +113,7 @@ interface DataContextType {
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, hasPermission } = useAuth();
   // Start with empty arrays to guarantee only live data from Firestore database is displayed
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
@@ -319,11 +319,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logActivity = (action: string, detail: string) => {
+    if (!currentUser) return;
     const newLog: ActivityLog = {
       id: `act_${Date.now()}`,
-      userId: currentUser?.id || 'unknown',
-      userName: currentUser?.fullName || 'Người dùng',
-      userRole: currentUser?.role || 'admin',
+      userId: currentUser.id,
+      userName: currentUser.fullName || currentUser.username,
+      userRole: currentUser.role,
       action,
       detail,
       timestamp: new Date().toISOString()
@@ -347,6 +348,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addCustomer = async (custData: Omit<Customer, 'id' | 'customerCode' | 'createdAt' | 'updatedAt' | 'totalCapacityKW'>): Promise<string> => {
+    if (!hasPermission('customer_create')) {
+      throw new Error('Bạn không có quyền thêm khách hàng mới!');
+    }
     const code = generateNextCustomerCode();
     const id = `cust_${Date.now()}`;
     const inverterKW = (custData.inverters || []).reduce((acc, curr) => acc + (Number(curr.capacityKW) || 0), 0);
@@ -393,6 +397,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateCustomer = async (id: string, updates: Partial<Customer>) => {
+    if (!hasPermission('customer_edit')) {
+      throw new Error('Bạn không có quyền chỉnh sửa thông tin khách hàng!');
+    }
     const now = new Date().toISOString();
     let totalKW: number | undefined = undefined;
     if (updates.inverters || updates.windTurbines) {
@@ -451,6 +458,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const disableCustomer = async (id: string, reason?: string) => {
+    if (!hasPermission('customer_disable')) {
+      throw new Error('Bạn không có quyền vô hiệu hóa khách hàng!');
+    }
     const target = customers.find(c => c.id === id);
     const now = new Date().toISOString();
     const updates = {
@@ -472,6 +482,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const restoreCustomer = async (id: string) => {
+    if (!hasPermission('customer_disable')) {
+      throw new Error('Bạn không có quyền khôi phục khách hàng!');
+    }
     const target = customers.find(c => c.id === id);
     const now = new Date().toISOString();
     const updates = {
@@ -493,6 +506,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteCustomer = async (id: string) => {
+    if (!hasPermission('customer_delete')) {
+      throw new Error('Bạn không có quyền xóa khách hàng!');
+    }
     const target = customers.find(c => c.id === id);
     if (!target) return;
 
@@ -512,6 +528,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Add Maintenance Record & Automatically Add 180 Days to Next Maintenance Date for matching customerCode
   const addMaintenanceRecord = async (recordData: Omit<MaintenanceRecord, 'id' | 'createdAt'>) => {
+    if (!hasPermission('maintenance_record_create')) return;
     const id = `maint_${Date.now()}`;
     const now = new Date().toISOString();
 
@@ -552,6 +569,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     next180Date.setDate(next180Date.getDate() + 180);
     const nextFormatted = next180Date.toISOString().split('T')[0];
 
+    const originalDueDate = recordData.scheduledDueDate || targetCustomer?.nextMaintenanceDate;
     const fullRecord: MaintenanceRecord = {
       ...recordData,
       id,
@@ -559,6 +577,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       customerCode: targetCustomer?.customerCode || recordData.customerCode,
       customerId: targetCustomer?.id || recordData.customerId,
       customerName: targetCustomer?.customerName || recordData.customerName,
+      ...(originalDueDate ? { scheduledDueDate: originalDueDate } : {}),
       nextScheduledDate: recordData.nextScheduledDate || nextFormatted,
       createdAt: now
     };
@@ -633,6 +652,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateMaintenanceRecord = async (id: string, updates: Partial<MaintenanceRecord>) => {
+    if (!hasPermission('maintenance_record_edit')) return;
     let nextFormatted = updates.nextScheduledDate;
     if (updates.maintenanceDate && !updates.nextScheduledDate) {
       const baseDate = new Date(updates.maintenanceDate);
@@ -655,15 +675,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const current = maintenanceRecords.find(r => r.id === id);
     if (current?.customerId && nextFormatted) {
-      await updateCustomer(current.customerId, {
-        nextMaintenanceDate: nextFormatted
-      });
+      const matched = customers.find(c => c.id === current.customerId || c.customerCode === current.customerId);
+      const targetDocId = matched?.id || current.customerId;
+      const now = new Date().toISOString();
+      setCustomers(prev => prev.map(c =>
+        c.id === targetDocId || c.customerCode === current.customerId
+          ? { ...c, nextMaintenanceDate: nextFormatted, updatedAt: now }
+          : c
+      ));
+      try {
+        await updateDoc(doc(db, 'customers', targetDocId), {
+          nextMaintenanceDate: nextFormatted,
+          updatedAt: now
+        });
+      } catch (e) {
+        console.warn('Updated customer nextMaintenanceDate locally:', e);
+      }
     }
 
     logActivity('Cập nhật phiếu bảo dưỡng', `Chỉnh sửa phiếu ${updates.maintenanceCode || current?.maintenanceCode || id}`);
   };
 
   const deleteMaintenanceRecord = async (id: string) => {
+    if (!hasPermission('maintenance_record_delete')) return;
     const target = maintenanceRecords.find(r => r.id === id);
     if (!target) return;
 
@@ -797,6 +831,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addInventoryItem = async (item: Omit<InventoryItem, 'id'>) => {
+    if (!hasPermission('catalog_item_manage') && !hasPermission('inventory_item_create')) {
+      throw new Error('Bạn không có quyền thêm vật tư!');
+    }
     const id = `item_${Date.now()}`;
     const newItem: InventoryItem = { ...item, id };
     try {
@@ -812,6 +849,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateInventoryItem = async (id: string, updates: Partial<InventoryItem>) => {
+    if (!hasPermission('catalog_item_manage') && !hasPermission('inventory_item_edit')) {
+      throw new Error('Bạn không có quyền sửa vật tư!');
+    }
     try {
       await updateDoc(doc(db, 'inventory', id), updates);
     } catch (e) {
@@ -822,6 +862,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteInventoryItem = async (id: string, force: boolean = false): Promise<{ success: boolean; error?: string }> => {
+    if (!hasPermission('catalog_item_manage')) {
+      return { success: false, error: 'Bạn không có quyền xóa vật tư!' };
+    }
     const target = inventory.find(i => i.id === id);
     if (!target) return { success: false, error: 'Không tìm thấy vật tư' };
 
@@ -878,6 +921,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addExpenseCategory = async (cat: Omit<ExpenseCategory, 'id' | 'createdAt' | 'updatedAt'>) => {
+    if (!hasPermission('catalog_expense_manage')) {
+      throw new Error('Bạn không có quyền thêm danh mục chi phí!');
+    }
     const id = `exp_cat_${Date.now()}`;
     const now = new Date().toISOString();
     const newCat: ExpenseCategory = {
@@ -899,6 +945,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateExpenseCategory = async (id: string, updates: Partial<ExpenseCategory>) => {
+    if (!hasPermission('catalog_expense_manage')) {
+      throw new Error('Bạn không có quyền sửa danh mục chi phí!');
+    }
     const now = new Date().toISOString();
     const fullUpdates = { ...updates, updatedAt: now };
     try {
@@ -911,6 +960,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteExpenseCategory = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!hasPermission('catalog_expense_manage')) {
+      return { success: false, error: 'Bạn không có quyền xóa danh mục chi phí!' };
+    }
     const target = expenseCategories.find(c => c.id === id);
     if (!target) return { success: false, error: 'Không tìm thấy danh mục chi phí' };
 
@@ -988,6 +1040,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addSupplier = async (sup: Omit<Supplier, 'id' | 'createdAt' | 'updatedAt'>) => {
+    if (!hasPermission('catalog_supplier_manage')) {
+      throw new Error('Bạn không có quyền thêm nhà cung cấp!');
+    }
     const id = `sup_${Date.now()}`;
     const now = new Date().toISOString();
     const newSup: Supplier = {
@@ -1009,6 +1064,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateSupplier = async (id: string, updates: Partial<Supplier>) => {
+    if (!hasPermission('catalog_supplier_manage')) {
+      throw new Error('Bạn không có quyền sửa nhà cung cấp!');
+    }
     const now = new Date().toISOString();
     const fullUpdates = { ...updates, updatedAt: now };
     try {
@@ -1021,6 +1079,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteSupplier = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!hasPermission('catalog_supplier_manage')) {
+      return { success: false, error: 'Bạn không có quyền xóa nhà cung cấp!' };
+    }
     const target = suppliers.find(s => s.id === id);
     if (!target) return { success: false, error: 'Không tìm thấy nhà cung cấp' };
 
@@ -1043,6 +1104,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const recordInventoryTransaction = async (transData: Omit<InventoryTransaction, 'id' | 'transactionCode'>) => {
+    if (transData.type === 'IN' && !hasPermission('inventory_import')) return;
+    if (transData.type === 'OUT' && !hasPermission('inventory_export')) return;
     const id = `trans_${Date.now()}`;
     const prefix = transData.type === 'IN' ? 'PN' : 'PX';
     const code = `${prefix}-${Date.now().toString().slice(-6)}`;
@@ -1091,6 +1154,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const recordGoodsReceipt = async (
     receiptData: Omit<GoodsReceiptNote, 'id' | 'receiptCode' | 'createdAt'> & { customReceiptCode?: string }
   ): Promise<GoodsReceiptNote> => {
+    if (!hasPermission('inventory_import')) {
+      throw new Error('Bạn không có quyền lập phiếu nhập kho!');
+    }
     const id = `receipt_${Date.now()}`;
     const receiptCode = receiptData.customReceiptCode || generateNextReceiptCode();
     const now = new Date().toISOString();
@@ -1165,6 +1231,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteGoodsReceipt = async (id: string): Promise<{ success: boolean; error?: string }> => {
+    if (!hasPermission('inventory_import')) {
+      return { success: false, error: 'Bạn không có quyền xóa phiếu nhập kho!' };
+    }
     const target = goodsReceipts.find(r => r.id === id);
     if (!target) return { success: false, error: 'Không tìm thấy phiếu nhập kho' };
 
@@ -1206,6 +1275,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addCashTransaction = async (trans: Omit<CashTransaction, 'id' | 'code' | 'createdAt'>) => {
+    if (trans.type === 'THU' && !hasPermission('cashflow_receipt_create')) return;
+    if (trans.type === 'CHI' && !hasPermission('cashflow_payment_create')) return;
     const id = `cash_${Date.now()}`;
     const prefix = trans.type === 'THU' ? 'PT' : 'PC';
     const code = `${prefix}-${Date.now().toString().slice(-6)}`;
@@ -1227,6 +1298,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteCashTransaction = async (id: string) => {
+    if (!hasPermission('cashflow_delete')) return;
     try {
       await deleteDoc(doc(db, 'cashTransactions', id));
     } catch (e) {
@@ -1239,6 +1311,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     customer: Customer,
     channels: Array<'Email' | 'Zalo OA' | 'Telegram Bot' | 'Push Notification'>
   ) => {
+    if (!hasPermission('maintenance_notify_send')) {
+      return { success: false, results: [] };
+    }
     const formattedDate = formatDateVN(customer.nextMaintenanceDate);
     const message = `Kính gửi khách hàng ${customer.customerName}.\nHệ thống điện mặt trời tại ${customer.address} sẽ đến kỳ bảo dưỡng vào ngày ${formattedDate}.\nVui lòng liên hệ với Công ty 3TGE để được hỗ trợ - ĐT: 0913.566.532`;
 
@@ -1315,7 +1390,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         generateNextReceiptCode,
         recordGoodsReceipt,
         deleteGoodsReceipt,
-        purgeTestInventoryAndReceipts,
+        purgeTestInventoryAndReceipts: async () =>
+          currentUser?.role === 'admin'
+            ? purgeTestInventoryAndReceipts()
+            : { success: false, error: 'Chỉ Quản trị viên (Admin) mới được phép thực hiện thao tác này!' },
         addExpenseCategory,
         updateExpenseCategory,
         deleteExpenseCategory,

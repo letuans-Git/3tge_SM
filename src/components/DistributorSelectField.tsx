@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Building2, Plus, ExternalLink, X, Check, AlertCircle } from 'lucide-react';
 import { useData } from '../context/DataContext';
+import { useAuth } from '../context/AuthContext';
 
 interface DistributorSelectFieldProps {
   label?: string;
@@ -19,6 +20,9 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
   className = ''
 }) => {
   const { suppliers, addSupplier, generateNextSupplierCode } = useData();
+  const { hasPermission } = useAuth();
+  const canManageSupplier = hasPermission('catalog_supplier_manage');
+  const canViewCatalog = hasPermission('catalog_view');
 
   // State mở modal thêm mới Nhà cung cấp theo chuẩn Danh mục Nhà cung cấp
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -55,13 +59,14 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
   const handleSelectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
     if (val === '__ADD_NEW_SUPPLIER__') {
-      handleOpenModal();
+      if (canManageSupplier) handleOpenModal();
     } else {
       onChange(val);
     }
   };
 
   const handleOpenModal = () => {
+    if (!canManageSupplier) return;
     const nextCode = generateNextSupplierCode();
     setSupplierForm({
       code: nextCode,
@@ -80,6 +85,7 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageSupplier) return;
     const trimmedName = supplierForm.name.trim().toUpperCase();
     if (!trimmedName) {
       setErrorMsg('Vui lòng nhập tên công ty / nhà cung cấp');
@@ -120,6 +126,7 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
   };
 
   const handleGoToFullCatalog = () => {
+    if (!canViewCatalog) return;
     setIsModalOpen(false);
     // Chuyển sang module Danh mục -> Nhà cung cấp để nhập - sửa - xóa
     window.dispatchEvent(
@@ -134,14 +141,16 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
         <label className="text-[9px] font-bold text-black block truncate mb-0.5 leading-tight" title={label}>
           {label}
         </label>
-        <button
-          type="button"
-          onClick={handleOpenModal}
-          className="text-[9px] text-emerald-700 hover:text-emerald-800 font-bold flex items-center gap-0.5 hover:underline transition shrink-0"
-          title="Thêm mới hoặc quản lý trong Danh mục Nhà cung cấp"
-        >
-          <Building2 className="w-2.5 h-2.5" /> + Thêm NCC
-        </button>
+        {canManageSupplier && (
+          <button
+            type="button"
+            onClick={handleOpenModal}
+            className="text-[9px] text-emerald-700 hover:text-emerald-800 font-bold flex items-center gap-0.5 hover:underline transition shrink-0"
+            title="Thêm mới hoặc quản lý trong Danh mục Nhà cung cấp"
+          >
+            <Building2 className="w-2.5 h-2.5" /> + Thêm NCC
+          </button>
+        )}
       </div>
 
       {/* Select lấy 100% dữ liệu từ Danh mục Nhà cung cấp */}
@@ -165,13 +174,15 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
           </option>
         ))}
 
-        <option value="__ADD_NEW_SUPPLIER__" className="text-emerald-700 font-bold bg-emerald-50">
-          + Thêm mới trong Danh mục Nhà cung cấp...
-        </option>
+        {canManageSupplier && (
+          <option value="__ADD_NEW_SUPPLIER__" className="text-emerald-700 font-bold bg-emerald-50">
+            + Thêm mới trong Danh mục Nhà cung cấp...
+          </option>
+        )}
       </select>
 
       {/* Modal thêm Nhà cung cấp chuẩn hóa theo Modul Danh mục Nhà cung cấp */}
-      {isModalOpen && (
+      {isModalOpen && canManageSupplier && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white rounded-lg shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden text-slate-800">
             {/* Modal Header */}
@@ -324,13 +335,15 @@ export const DistributorSelectField: React.FC<DistributorSelectFieldProps> = ({
 
               {/* Action Buttons & Link to Full Module */}
               <div className="pt-2 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={handleGoToFullCatalog}
-                  className="text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-1 hover:underline"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" /> Mở Danh mục Nhà Cung Cấp (Nhập - Sửa - Xóa)
-                </button>
+                {canViewCatalog ? (
+                  <button
+                    type="button"
+                    onClick={handleGoToFullCatalog}
+                    className="text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-1 hover:underline"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Mở Danh mục Nhà Cung Cấp (Nhập - Sửa - Xóa)
+                  </button>
+                ) : <div />}
 
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
                   <button

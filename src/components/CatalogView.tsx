@@ -64,8 +64,18 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   } = useData();
 
   const { hasRole, hasPermission } = useAuth();
+  const canViewCatalog = hasPermission('catalog_view');
+  const canCreateItem = hasPermission('catalog_item_manage') || hasPermission('inventory_item_create');
+  const canEditItem = hasPermission('catalog_item_manage') || hasPermission('inventory_item_edit');
+  const canDeleteItem = hasPermission('catalog_item_manage');
+  const canManageExpenses = hasPermission('catalog_expense_manage');
+  const canManageSuppliers = hasPermission('catalog_supplier_manage');
 
   const [activeTab, setActiveTab] = useState<CatalogSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setActiveTab(initialSubTab);
+  }, [initialSubTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
 
@@ -176,6 +186,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   // --- ITEM HANDLERS ---
   const handleOpenAddItem = () => {
+    if (!canCreateItem) return;
     const nextCode = generateNextItemCode();
     setItemForm({
       code: nextCode,
@@ -194,6 +205,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   };
 
   const handleOpenEditItem = (item: InventoryItem) => {
+    if (!canEditItem) return;
     setEditingItem(item);
     setItemForm({
       code: item.code,
@@ -212,6 +224,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingItem ? !canEditItem : !canCreateItem) return;
     if (!itemForm.name.trim()) {
       showToast('Vui lòng nhập tên vật tư hàng hóa', 'warning');
       return;
@@ -257,6 +270,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   // --- EXPENSE HANDLERS ---
   const handleOpenAddExpense = () => {
+    if (!canManageExpenses) return;
     const nextCode = generateNextExpenseCategoryCode();
     setExpenseForm({
       code: nextCode,
@@ -269,6 +283,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   };
 
   const handleOpenEditExpense = (cat: ExpenseCategory) => {
+    if (!canManageExpenses) return;
     setEditingExpense(cat);
     setExpenseForm({
       code: cat.code,
@@ -281,6 +296,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   const handleSaveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageExpenses) return;
     if (!expenseForm.name.trim()) {
       showToast('Vui lòng nhập tên danh mục chi phí', 'warning');
       return;
@@ -312,6 +328,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   // --- SUPPLIER HANDLERS ---
   const handleOpenAddSupplier = () => {
+    if (!canManageSuppliers) return;
     const nextCode = generateNextSupplierCode();
     setSupplierForm({
       code: nextCode,
@@ -329,6 +346,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   };
 
   const handleOpenEditSupplier = (sup: Supplier) => {
+    if (!canManageSuppliers) return;
     setEditingSupplier(sup);
     setSupplierForm({
       code: sup.code,
@@ -346,6 +364,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageSuppliers) return;
     if (!supplierForm.name.trim()) {
       showToast('Vui lòng nhập tên nhà cung cấp', 'warning');
       return;
@@ -387,6 +406,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   // --- DELETE CHECKS AND EXECUTION ---
   const handlePromptDeleteItem = (item: InventoryItem) => {
+    if (!canDeleteItem) return;
     const usage = checkInventoryItemUsage(item);
     setDeleteTarget({
       type: 'item',
@@ -398,6 +418,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   };
 
   const handlePromptDeleteExpense = (cat: ExpenseCategory) => {
+    if (!canManageExpenses) return;
     const usage = checkExpenseCategoryUsage(cat);
     setDeleteTarget({
       type: 'expense',
@@ -409,6 +430,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
   };
 
   const handlePromptDeleteSupplier = (sup: Supplier) => {
+    if (!canManageSuppliers) return;
     const usage = checkSupplierUsage(sup);
     setDeleteTarget({
       type: 'supplier',
@@ -421,6 +443,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
   const handleExecuteDelete = async () => {
     if (!deleteTarget) return;
+    const canDeleteTarget =
+      deleteTarget.type === 'item'
+        ? canDeleteItem
+        : deleteTarget.type === 'expense'
+        ? canManageExpenses
+        : canManageSuppliers;
+    if (!canDeleteTarget) {
+      setDeleteTarget(null);
+      return;
+    }
 
     if (deleteTarget.usage.isUsed) {
       showToast('Không thể xóa danh mục đã phát sinh tác vụ nghiệp vụ!', 'error');
@@ -746,6 +778,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
     );
   };
 
+  if (!canViewCatalog) return null;
+
   return (
     <div className="space-y-4">
       {/* Toast Alert */}
@@ -793,7 +827,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
 
           {/* Action button corresponding to active sub-tab */}
           <div className="flex items-center gap-2 self-start md:self-auto">
-            {activeTab === 'items' && (
+            {activeTab === 'items' && canCreateItem && (
               <button
                 type="button"
                 onClick={handleOpenAddItem}
@@ -804,7 +838,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
               </button>
             )}
 
-            {activeTab === 'expenses' && (
+            {activeTab === 'expenses' && canManageExpenses && (
               <button
                 type="button"
                 onClick={handleOpenAddExpense}
@@ -815,7 +849,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
               </button>
             )}
 
-            {activeTab === 'suppliers' && (
+            {activeTab === 'suppliers' && canManageSuppliers && (
               <button
                 type="button"
                 onClick={handleOpenAddSupplier}
@@ -1012,8 +1046,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           {usage.isUsed ? (
                             <span 
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer leading-tight"
-                              onClick={() => handlePromptDeleteItem(item)}
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 leading-tight ${canDeleteItem ? 'cursor-pointer' : ''}`}
+                              onClick={canDeleteItem ? () => handlePromptDeleteItem(item) : undefined}
                               title={usage.reasons.join('\n')}
                             >
                               <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
@@ -1028,26 +1062,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         </td>
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditItem(item)}
-                              className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
-                              title="Sửa thông tin vật tư"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handlePromptDeleteItem(item)}
-                              className={`p-0.5 rounded transition cursor-pointer ${
-                                usage.isUsed 
-                                  ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
-                                  : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
-                              }`}
-                              title={usage.isUsed ? 'Vật tư đã dùng trong tác vụ - Bấm xem chi tiết ràng buộc' : 'Xóa vật tư khỏi danh mục'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canEditItem && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditItem(item)}
+                                className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
+                                title="Sửa thông tin vật tư"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canDeleteItem && (
+                              <button
+                                type="button"
+                                onClick={() => handlePromptDeleteItem(item)}
+                                className={`p-0.5 rounded transition cursor-pointer ${
+                                  usage.isUsed 
+                                    ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
+                                    : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
+                                }`}
+                                title={usage.isUsed ? 'Vật tư đã dùng trong tác vụ - Bấm xem chi tiết ràng buộc' : 'Xóa vật tư khỏi danh mục'}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1113,8 +1151,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           {usage.isUsed ? (
                             <span 
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer leading-tight"
-                              onClick={() => handlePromptDeleteExpense(cat)}
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 leading-tight ${canManageExpenses ? 'cursor-pointer' : ''}`}
+                              onClick={canManageExpenses ? () => handlePromptDeleteExpense(cat) : undefined}
                               title={usage.reasons.join('\n')}
                             >
                               <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
@@ -1129,26 +1167,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         </td>
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditExpense(cat)}
-                              className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
-                              title="Sửa danh mục chi phí"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handlePromptDeleteExpense(cat)}
-                              className={`p-0.5 rounded transition cursor-pointer ${
-                                usage.isUsed 
-                                  ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
-                                  : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
-                              }`}
-                              title={usage.isUsed ? 'Chi phí đã hạch toán - Bấm xem chi tiết ràng buộc' : 'Xóa danh mục chi phí'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canManageExpenses && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditExpense(cat)}
+                                  className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
+                                  title="Sửa danh mục chi phí"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePromptDeleteExpense(cat)}
+                                  className={`p-0.5 rounded transition cursor-pointer ${
+                                    usage.isUsed 
+                                      ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
+                                      : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
+                                  }`}
+                                  title={usage.isUsed ? 'Chi phí đã hạch toán - Bấm xem chi tiết ràng buộc' : 'Xóa danh mục chi phí'}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1233,8 +1275,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           {usage.isUsed ? (
                             <span 
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer leading-tight"
-                              onClick={() => handlePromptDeleteSupplier(sup)}
+                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 leading-tight ${canManageSuppliers ? 'cursor-pointer' : ''}`}
+                              onClick={canManageSuppliers ? () => handlePromptDeleteSupplier(sup) : undefined}
                               title={usage.reasons.join('\n')}
                             >
                               <Lock className="w-2.5 h-2.5 text-amber-600 shrink-0" />
@@ -1249,26 +1291,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                         </td>
                         <td className="py-[3px] px-1.5 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditSupplier(sup)}
-                              className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
-                              title="Sửa nhà cung cấp"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handlePromptDeleteSupplier(sup)}
-                              className={`p-0.5 rounded transition cursor-pointer ${
-                                usage.isUsed 
-                                  ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
-                                  : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
-                              }`}
-                              title={usage.isUsed ? 'NCC đã liên kết tác vụ - Bấm xem chi tiết ràng buộc' : 'Xóa nhà cung cấp'}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canManageSuppliers && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditSupplier(sup)}
+                                  className="p-0.5 rounded text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
+                                  title="Sửa nhà cung cấp"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePromptDeleteSupplier(sup)}
+                                  className={`p-0.5 rounded transition cursor-pointer ${
+                                    usage.isUsed 
+                                      ? 'text-slate-400 hover:text-amber-700 hover:bg-amber-50' 
+                                      : 'text-rose-500 hover:text-rose-700 hover:bg-rose-50'
+                                  }`}
+                                  title={usage.isUsed ? 'NCC đã liên kết tác vụ - Bấm xem chi tiết ràng buộc' : 'Xóa nhà cung cấp'}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1286,7 +1332,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
       {/* ========================================================================= */}
       {/* MODAL 1: NHẬP / SỬA VẬT TƯ HÀNG HÓA */}
       {/* ========================================================================= */}
-      {isItemModalOpen && (
+      {isItemModalOpen && (editingItem ? canEditItem : canCreateItem) && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-xl overflow-hidden my-6">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
@@ -1475,7 +1521,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
       {/* ========================================================================= */}
       {/* MODAL 2: NHẬP / SỬA DANH MỤC CHI PHÍ */}
       {/* ========================================================================= */}
-      {isExpenseModalOpen && (
+      {isExpenseModalOpen && canManageExpenses && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden my-6">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
@@ -1585,7 +1631,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
       {/* ========================================================================= */}
       {/* MODAL 3: NHẬP / SỬA NHÀ CUNG CẤP */}
       {/* ========================================================================= */}
-      {isSupplierModalOpen && (
+      {isSupplierModalOpen && canManageSuppliers && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-xl overflow-hidden my-6">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
@@ -1754,7 +1800,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
       {/* ========================================================================= */}
       {/* MODAL 4: KIỂM TRA TÁC VỤ & RÀNG BUỘC KHI XÓA DANH MỤC */}
       {/* ========================================================================= */}
-      {deleteTarget && (
+      {deleteTarget && ((deleteTarget.type === 'item' && canDeleteItem) || (deleteTarget.type === 'expense' && canManageExpenses) || (deleteTarget.type === 'supplier' && canManageSuppliers)) && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden my-6">
             {deleteTarget.usage.isUsed ? (
@@ -1811,21 +1857,23 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                   >
                     Đóng
                   </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!deleteTarget) return;
-                      if (deleteTarget.type === 'item') {
-                        const res = await deleteInventoryItem(deleteTarget.id, true);
-                        if (res.success) showToast(`Đã xóa vật tư [${deleteTarget.code}]`, 'success');
-                        else showToast(res.error || 'Lỗi khi xóa', 'error');
-                      }
-                      setDeleteTarget(null);
-                    }}
-                    className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-xs transition"
-                  >
-                    Vẫn Xóa Danh Mục Này
-                  </button>
+                  {deleteTarget.type === 'item' && canDeleteItem && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!deleteTarget || !canDeleteItem) return;
+                        if (deleteTarget.type === 'item') {
+                          const res = await deleteInventoryItem(deleteTarget.id, true);
+                          if (res.success) showToast(`Đã xóa vật tư [${deleteTarget.code}]`, 'success');
+                          else showToast(res.error || 'Lỗi khi xóa', 'error');
+                        }
+                        setDeleteTarget(null);
+                      }}
+                      className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-xs transition"
+                    >
+                      Vẫn Xóa Danh Mục Này
+                    </button>
+                  )}
                 </div>
               </div>
             ) : (

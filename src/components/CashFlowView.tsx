@@ -44,6 +44,11 @@ const CHI_CATEGORIES: CashFlowCategory[] = [
 export const CashFlowView: React.FC = () => {
   const { cashTransactions, addCashTransaction, deleteCashTransaction, customers, expenseCategories } = useData();
   const { currentUser, hasRole, hasPermission } = useAuth();
+  const canView = hasPermission('cashflow_view');
+  const canReceipt = hasPermission('cashflow_receipt_create');
+  const canPayment = hasPermission('cashflow_payment_create');
+  const canDelete = hasPermission('cashflow_delete');
+  const canExport = hasPermission('cashflow_excel_export');
 
   const [filterType, setFilterType] = useState<'ALL' | 'THU' | 'CHI'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -93,6 +98,8 @@ export const CashFlowView: React.FC = () => {
   });
 
   const handleOpenModal = (openType: CashFlowType) => {
+    if (openType === 'THU' && !canReceipt) return;
+    if (openType === 'CHI' && !canPayment) return;
     setType(openType);
     setCategory(openType === 'THU' ? 'Thu tiền hợp đồng' : 'Chi nhập thiết bị');
     setPayerReceiver('');
@@ -106,6 +113,8 @@ export const CashFlowView: React.FC = () => {
 
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (type === 'THU' && !canReceipt) return;
+    if (type === 'CHI' && !canPayment) return;
     if (!payerReceiver.trim() || amount <= 0) return;
 
     await addCashTransaction({
@@ -123,6 +132,8 @@ export const CashFlowView: React.FC = () => {
     setIsModalOpen(false);
   };
 
+  if (!canView) return null;
+
   return (
     <div className="space-y-4">
       {/* Top Header Card */}
@@ -130,7 +141,7 @@ export const CashFlowView: React.FC = () => {
         <div className="flex items-center gap-3.5">
           <SolarLogo 
             className="w-14 h-14 shrink-0 shadow-sm" 
-            allowUpload={true}
+            allowUpload={hasRole(['admin'])}
           />
           <div>
             <div className="flex items-center gap-2">
@@ -146,9 +157,9 @@ export const CashFlowView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          {hasPermission('cashflow_excel_export') && (
+          {canExport && (
             <button
-              onClick={() => exportCashFlowToExcel(filteredTransactions)}
+              onClick={() => { if (canExport) exportCashFlowToExcel(filteredTransactions); }}
               className="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -156,7 +167,7 @@ export const CashFlowView: React.FC = () => {
             </button>
           )}
 
-          {hasPermission('cashflow_receipt_create') && (
+          {canReceipt && (
             <button
               onClick={() => handleOpenModal('THU')}
               className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs"
@@ -166,7 +177,7 @@ export const CashFlowView: React.FC = () => {
             </button>
           )}
 
-          {hasPermission('cashflow_payment_create') && (
+          {canPayment && (
             <button
               onClick={() => handleOpenModal('CHI')}
               className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs"
@@ -275,13 +286,13 @@ export const CashFlowView: React.FC = () => {
                 <th className="py-2 px-2.5">Phương Thức</th>
                 <th className="py-2 px-2.5">Số Tiền</th>
                 <th className="py-2 px-2.5">Người Lập</th>
-                {hasRole(['admin']) && <th className="py-2 px-2.5 text-right">Xóa</th>}
+                {canDelete && <th className="py-2 px-2.5 text-right">Xóa</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-6 text-center text-slate-400">
+                  <td colSpan={canDelete ? 9 : 8} className="py-6 text-center text-slate-400">
                     Chưa có giao dịch thu chi phù hợp.
                   </td>
                 </tr>
@@ -327,11 +338,11 @@ export const CashFlowView: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-1.5 px-2.5 text-slate-500 text-[11px] whitespace-nowrap">{t.createdBy}</td>
-                    {hasPermission('cashflow_delete') && (
+                    {canDelete && (
                       <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
                         <button
                           onClick={() => {
-                            if (confirm(`Xóa phiếu ${t.code}?`)) deleteCashTransaction(t.id);
+                            if (canDelete && confirm(`Xóa phiếu ${t.code}?`)) deleteCashTransaction(t.id);
                           }}
                           className="p-1 text-slate-400 hover:text-rose-600 rounded"
                         >
@@ -348,7 +359,7 @@ export const CashFlowView: React.FC = () => {
       </div>
 
       {/* CREATE CASH TRANSACTION MODAL */}
-      {isModalOpen && (
+      {isModalOpen && (canReceipt || canPayment) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -368,13 +379,15 @@ export const CashFlowView: React.FC = () => {
                     value={type}
                     onChange={(e) => {
                       const t = e.target.value as CashFlowType;
+                      if (t === 'THU' && !canReceipt) return;
+                      if (t === 'CHI' && !canPayment) return;
                       setType(t);
                       setCategory(t === 'THU' ? THU_CATEGORIES[0] : CHI_CATEGORIES[0]);
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 text-black font-medium"
                   >
-                    <option value="THU">Thu Tiền</option>
-                    <option value="CHI">Chi Tiền</option>
+                    {canReceipt && <option value="THU">Thu Tiền</option>}
+                    {canPayment && <option value="CHI">Chi Tiền</option>}
                   </select>
                 </div>
 

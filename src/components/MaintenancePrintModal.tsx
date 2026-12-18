@@ -4,6 +4,7 @@ import html2canvas from 'html2canvas-pro';
 import { Printer, Download, X, Scissors, CheckCircle2 } from 'lucide-react';
 import { MaintenanceRecord } from '../types';
 import { formatDateVN } from '../utils/dateUtils';
+import { useAuth } from '../context/AuthContext';
 
 interface MaintenancePrintModalProps {
   record: MaintenanceRecord | null;
@@ -16,11 +17,13 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
   isOpen,
   onClose,
 }) => {
+  const { hasPermission } = useAuth();
+  const canPrintPdf = hasPermission('maintenance_pdf_export');
   const printRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
 
-  if (!isOpen || !record) return null;
+  if (!isOpen || !record || !canPrintPdf) return null;
 
   // Helper to generate crisp A4 PDF using the exact preview sheet DOM
   const generatePDFBlob = async (): Promise<{ pdf: jsPDF; filename: string }> => {
@@ -78,7 +81,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
   };
 
   const handleDownloadPDF = async () => {
-    if (!printRef.current) return;
+    if (!canPrintPdf || !printRef.current) return;
     setIsExporting(true);
     setDownloadSuccess('Đang xuất tệp PDF...');
 
