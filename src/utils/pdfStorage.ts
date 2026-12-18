@@ -131,8 +131,24 @@ export const savePdfToFirestore = async (
         fileData: data
       });
     } else {
-      // Multi-chunk document
-      const docPayload: Record<string, any> = {
+      // Store each chunk in its own Firestore document so no document exceeds the 1MB limit
+      const chunkWrites: Promise<void>[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE;
+        const end = Math.min(start + CHUNK_SIZE, data.length);
+        chunkWrites.push(
+          setDoc(doc(db, 'customer_pdf_files', `${storageKey}__chunk_${i}`), {
+            parentKey: storageKey,
+            customerId,
+            docId: docItem.id,
+            chunkIndex: i,
+            data: data.substring(start, end)
+          })
+        );
+      }
+      await Promise.all(chunkWrites);
+
+      await setDoc(doc(db, 'customer_pdf_files', storageKey), {
         storageKey,
         customerId,
         docId: docItem.id,
@@ -140,16 +156,9 @@ export const savePdfToFirestore = async (
         category: docItem.category,
         fileSize: docItem.fileSize,
         uploadedAt: docItem.uploadedAt || new Date().toISOString(),
-        totalChunks
-      };
-
-      for (let i = 0; i < totalChunks; i++) {
-        const start = i * CHUNK_SIZE;
-        const end = Math.min(start + CHUNK_SIZE, data.length);
-        docPayload[`chunk_${i}`] = data.substring(start, end);
-      }
-
-      await setDoc(doc(db, 'customer_pdf_files', storageKey), docPayload);
+        totalChunks,
+        chunkedDocs: true
+      });
     }
   } catch (err) {
     console.warn(`Could not save PDF ${docItem.name} to Firestore customer_pdf_files:`, err);
@@ -184,13 +193,29 @@ export const resolvePdfFileData = async (
         return snapData.fileData;
       }
       if (snapData.totalChunks && snapData.totalChunks > 1) {
-        let fullData = '';
-        for (let i = 0; i < snapData.totalChunks; i++) {
-          fullData += snapData[`chunk_${i}`] || '';
-        }
-        if (fullData) {
-          savePdfToIndexedDB(customerId, { ...docItem, fileData: fullData });
-          return fullData;
+        if (snapData.chunkedDocs === true) {
+          const chunkSnaps = await Promise.all(
+            Array.from({ length: snapData.totalChunks }, (_, i) =>
+              getDoc(doc(db, 'customer_pdf_files', `${storageKey}__chunk_${i}`))
+            )
+          );
+          if (chunkSnaps.every((s) => s.exists() && typeof s.data()?.data === 'string')) {
+            const fullData = chunkSnaps.map((s) => s.data()!.data as string).join('');
+            if (fullData) {
+              savePdfToIndexedDB(customerId, { ...docItem, fileData: fullData });
+              return fullData;
+            }
+          }
+        } else {
+          // Backwards-compatible fallback for legacy inline multi-chunk docs
+          let fullData = '';
+          for (let i = 0; i < snapData.totalChunks; i++) {
+            fullData += snapData[`chunk_${i}`] || '';
+          }
+          if (fullData) {
+            savePdfToIndexedDB(customerId, { ...docItem, fileData: fullData });
+            return fullData;
+          }
         }
       }
     }
@@ -209,7 +234,19 @@ export const removePdfFileFromStorage = async (
   await deletePdfFromIndexedDB(customerId, docId);
   try {
     const storageKey = getStorageKey(customerId, docId);
-    await deleteDoc(doc(db, 'customer_pdf_files', storageKey));
+    const metaRef = doc(db, 'customer_pdf_files', storageKey);
+    const metaSnap = await getDoc(metaRef);
+    if (metaSnap.exists()) {
+      const metaData = metaSnap.data();
+      if (metaData?.chunkedDocs === true && metaData.totalChunks > 1) {
+        await Promise.all(
+          Array.from({ length: metaData.totalChunks }, (_, i) =>
+            deleteDoc(doc(db, 'customer_pdf_files', `${storageKey}__chunk_${i}`)).catch(() => {})
+          )
+        );
+      }
+    }
+    await deleteDoc(metaRef);
   } catch (err) {
     console.warn('Error deleting PDF from Firestore:', err);
   }
@@ -241,17 +278,26 @@ export const sanitizePdfDocsForCustomerDoc = (
   pdfDocs?: CustomerPdfDocument[]
 ): CustomerPdfDocument[] => {
   if (!pdfDocs || pdfDocs.length === 0) return [];
-  return pdfDocs.map((doc) => {
-    // If small (< 80KB), can keep inline, otherwise strip fileData from main customer document
-    // because full fileData is safely preserved in customer_pdf_files and IndexedDB
-    const isSmall = doc.fileData && doc.fileData.length < 80000;
+  let inlineTotal = 0;
+  return pdfDocs.map((docItem) => {
+    // Keep only small files inline within a safe aggregate cap so the parent document
+    // NEVER exceeds Firestore's 1MB limit even when many PDFs are attached.
+    // Full fileData is always preserved in customer_pdf_files and IndexedDB.
+    const canInline = Boolean(
+      docItem.fileData &&
+      docItem.fileData.length < 80000 &&
+      inlineTotal + docItem.fileData.length < 350000
+    );
+    if (canInline && docItem.fileData) {
+      inlineTotal += docItem.fileData.length;
+    }
     return {
-      id: doc.id,
-      name: doc.name,
-      category: doc.category,
-      fileSize: doc.fileSize,
-      uploadedAt: doc.uploadedAt,
-      fileData: isSmall ? doc.fileData : ''
+      id: docItem.id,
+      name: docItem.name,
+      category: docItem.category,
+      fileSize: docItem.fileSize || '',
+      uploadedAt: docItem.uploadedAt || new Date().toISOString(),
+      fileData: canInline ? docItem.fileData : ''
     };
   });
 };

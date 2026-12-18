@@ -21,11 +21,26 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
     window.print();
   };
 
-  // Tách ngày tháng năm để hiển thị chuẩn biểu mẫu kế toán
-  const receiptDateObj = receipt.date ? new Date(receipt.date) : new Date();
-  const day = receiptDateObj.getDate().toString().padStart(2, '0');
-  const month = (receiptDateObj.getMonth() + 1).toString().padStart(2, '0');
-  const year = receiptDateObj.getFullYear();
+  // Tách ngày tháng năm trực tiếp từ YYYY-MM-DD để không bị lệch múi giờ UTC
+  const dateParts = (receipt.date || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const fallbackDate = new Date();
+  const day = dateParts ? dateParts[3] : fallbackDate.getDate().toString().padStart(2, '0');
+  const month = dateParts ? dateParts[2] : (fallbackDate.getMonth() + 1).toString().padStart(2, '0');
+  const year = dateParts ? dateParts[1] : String(fallbackDate.getFullYear());
+
+  const totalDocQuantity =
+    Math.round(
+      receipt.items.reduce(
+        (sum, item) => sum + Number(item.docQuantity ?? item.actualQuantity),
+        0
+      ) * 10000
+    ) / 10000;
+  const subtotalAmount =
+    receipt.subtotalAmount ??
+    receipt.items.reduce((sum, item) => sum + (Number(item.totalAmount) || 0), 0);
+  const vatRate = Number(receipt.vatRate) || 0;
+  const vatAmount =
+    receipt.vatAmount ?? (vatRate > 0 ? Math.round((subtotalAmount * vatRate) / 100) : 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto">
@@ -100,7 +115,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                   Số: <strong>{receipt.receiptCode}</strong>
                 </div>
                 <div className="text-[10.5px] text-slate-500">
-                  Nợ TK: 152, 156 / Có TK: 331, 111
+                  Nợ TK: {receipt.debitAccount || '152, 156'} / Có TK: {receipt.creditAccount || '331, 111'}
                 </div>
               </div>
             </div>
@@ -130,6 +145,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                 <span className="w-44 shrink-0 text-slate-700">- Đơn vị / Nhà cung cấp:</span>
                 <span className="font-bold text-slate-900 flex-1 border-b border-dotted border-slate-400 pb-0.5">
                   {receipt.supplierName}
+                  {receipt.supplierTaxCode && <span className="font-normal text-slate-600 ml-2">(MST: {receipt.supplierTaxCode})</span>}
                   {receipt.supplierPhone && <span className="font-normal text-slate-600 ml-2">(SĐT: {receipt.supplierPhone})</span>}
                 </span>
               </div>
@@ -144,7 +160,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
               <div className="flex">
                 <span className="w-44 shrink-0 text-slate-700">- Theo chứng từ / Hóa đơn:</span>
                 <span className="font-medium text-slate-900 flex-1 border-b border-dotted border-slate-400 pb-0.5">
-                  {receipt.invoiceNumber || 'Hóa đơn GTGT / Biên bản giao nhận hàng hóa'}
+                  {receipt.pdfDocuments && receipt.pdfDocuments.length > 0 ? `Kèm theo ${receipt.pdfDocuments.length} file hóa đơn PDF` : 'Hóa đơn GTGT / Biên bản giao nhận hàng hóa'}
                 </span>
               </div>
               <div className="flex">
@@ -198,13 +214,19 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-800">
                   {receipt.items.map((it, idx) => (
-                    <tr key={it.itemId || idx} className="text-slate-900">
+                    <tr key={`${it.itemId || 'row'}_${idx}`} className="text-slate-900">
                       <td className="border border-slate-800 py-1.5 px-1.5 text-center font-medium">
                         {idx + 1}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-2">
                         <div className="font-bold">{it.itemName}</div>
-                        {it.brand && <div className="text-[10px] text-slate-500 font-sans">Hãng: {it.brand}</div>}
+                        {(it.brand || it.specification) && (
+                          <div className="text-[10px] text-slate-500 font-sans">
+                            {it.brand ? `Hãng: ${it.brand}` : ''}
+                            {it.brand && it.specification ? ' • ' : ''}
+                            {it.specification ? `Quy cách: ${it.specification}` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-semibold">
                         {it.itemCode}
@@ -213,7 +235,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                         {it.unit}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-1 text-center font-mono">
-                        {it.docQuantity || it.actualQuantity}
+                        {it.docQuantity ?? it.actualQuantity}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-1 text-center font-mono font-bold text-slate-950">
                         {it.actualQuantity}
@@ -230,13 +252,13 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                     </tr>
                   ))}
 
-                  {/* Dòng Tổng cộng */}
+                  {/* Dòng Cộng tiền hàng */}
                   <tr className="bg-slate-100 font-bold border-t-2 border-slate-900 text-slate-950">
                     <td className="border border-slate-800 py-2 px-2 text-center" colSpan={4}>
-                      CỘNG
+                      {vatRate > 0 ? 'CỘNG TIỀN HÀNG' : 'CỘNG'}
                     </td>
                     <td className="border border-slate-800 py-2 px-1 text-center font-mono font-bold">
-                      {receipt.items.reduce((s, i) => s + (Number(i.docQuantity) || Number(i.actualQuantity)), 0)}
+                      {totalDocQuantity}
                     </td>
                     <td className="border border-slate-800 py-2 px-1 text-center font-mono font-bold">
                       {receipt.totalQuantity}
@@ -245,10 +267,33 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                       x
                     </td>
                     <td className="border border-slate-800 py-2 px-2 text-right font-mono font-black text-sm text-slate-950">
-                      {receipt.totalAmount.toLocaleString('vi-VN')}
+                      {(vatRate > 0 ? subtotalAmount : receipt.totalAmount).toLocaleString('vi-VN')}
                     </td>
                     <td className="border border-slate-800 py-2 px-1"></td>
                   </tr>
+
+                  {vatRate > 0 && (
+                    <>
+                      <tr className="text-slate-900">
+                        <td className="border border-slate-800 py-1.5 px-2 text-right font-semibold" colSpan={7}>
+                          Thuế giá trị gia tăng (GTGT {vatRate}%):
+                        </td>
+                        <td className="border border-slate-800 py-1.5 px-2 text-right font-mono font-bold">
+                          {vatAmount.toLocaleString('vi-VN')}
+                        </td>
+                        <td className="border border-slate-800 py-1.5 px-1"></td>
+                      </tr>
+                      <tr className="bg-slate-100 font-bold text-slate-950">
+                        <td className="border border-slate-800 py-2 px-2 text-right uppercase" colSpan={7}>
+                          Tổng cộng tiền thanh toán:
+                        </td>
+                        <td className="border border-slate-800 py-2 px-2 text-right font-mono font-black text-sm">
+                          {receipt.totalAmount.toLocaleString('vi-VN')}
+                        </td>
+                        <td className="border border-slate-800 py-2 px-1"></td>
+                      </tr>
+                    </>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -264,7 +309,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
               <div className="flex items-baseline">
                 <span className="text-slate-700 shrink-0 mr-1.5">- Số chứng từ gốc kèm theo:</span>
                 <span className="text-slate-800 flex-1 border-b border-dotted border-slate-400 pb-0.5">
-                  {receipt.invoiceNumber ? `01 (${receipt.invoiceNumber})` : '01 bộ chứng từ giao nhận hàng'}
+                  {receipt.pdfDocuments && receipt.pdfDocuments.length > 0 ? `${String(receipt.pdfDocuments.length).padStart(2, '0')} file hóa đơn PDF` : '01 bộ chứng từ giao nhận hàng'}
                 </span>
               </div>
               {receipt.notes && (
@@ -302,14 +347,14 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                 <div className="font-bold uppercase text-slate-950">Thủ kho</div>
                 <div className="text-[10.5px] italic text-slate-500">(Ký, họ tên)</div>
                 <div className="h-16"></div>
-                <div className="font-bold text-slate-900">Lê Tuấn</div>
+                <div className="font-bold text-slate-900">{receipt.storekeeperName || '................................'}</div>
               </div>
 
               <div className="space-y-1">
                 <div className="font-bold uppercase text-slate-950">Kế toán trưởng / Giám đốc</div>
                 <div className="text-[10.5px] italic text-slate-500">(Ký, họ tên, đóng dấu)</div>
                 <div className="h-16"></div>
-                <div className="font-bold text-slate-900">Ban Giám Đốc 3TGE</div>
+                <div className="font-bold text-slate-900">{receipt.chiefAccountantName || '................................'}</div>
               </div>
             </div>
 

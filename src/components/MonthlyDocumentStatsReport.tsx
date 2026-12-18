@@ -24,11 +24,12 @@ import {
   Maximize2,
   Minimize2,
   Clock,
-  ExternalLink
+  ExternalLink,
+  Receipt
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { Customer, CustomerPdfDocument, Supplier } from '../types';
+import { Customer, CustomerPdfDocument, GoodsReceiptNote, Supplier } from '../types';
 import { formatDateVN } from '../utils/dateUtils';
 import { resolvePdfFileData } from '../utils/pdfStorage';
 import { exportDocumentStatsToExcel } from '../utils/exportUtils';
@@ -36,8 +37,11 @@ import { PdfViewerModal } from './PdfViewerModal';
 
 export interface SupplierPurchaseInvoice {
   id: string;
+  sourceType: 'customer' | 'goods_receipt';
+  ownerId: string;
   doc: CustomerPdfDocument;
-  customer: Customer;
+  customer?: Customer;
+  receipt?: GoodsReceiptNote;
   supplierName: string;
   supplierCode?: string;
   supplierPhone?: string;
@@ -48,6 +52,7 @@ export interface SupplierPurchaseInvoice {
   invoiceDateFormatted: string;
   fileSizeStr: string;
   fileSizeBytes: number;
+  sortTimestamp: number;
 }
 
 export interface MonthlyFolderGroup {
@@ -59,13 +64,14 @@ export interface MonthlyFolderGroup {
   suppliers: Set<string>;
   suppliersListStr: string;
   customerCount: number;
+  receiptCount: number;
   totalFiles: number;
   totalBytes: number;
   totalSizeLabel: string;
 }
 
 export const MonthlyDocumentStatsReport: React.FC = () => {
-  const { customers, suppliers } = useData();
+  const { customers, suppliers, goodsReceipts } = useData();
   const { hasPermission } = useAuth();
 
   // Phân quyền bảo mật: Chỉ ai được phân quyền xem mới được xem, chỉ ai có quyền tải mới được tải
@@ -100,22 +106,61 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
     setTimeout(() => setToastMsg(null), 3500);
   };
 
-  // Trợ giúp tra cứu thông tin Nhà Cung Cấp từ danh mục suppliers
-  const supplierLookup = useMemo(() => {
-    const map = new Map<string, Supplier>();
+  // Trợ giúp tra cứu thông tin Nhà Cung Cấp từ danh mục suppliers (theo id, mã và tên)
+  const { supplierLookup, supplierById } = useMemo(() => {
+    const byKey = new Map<string, Supplier>();
+    const byId = new Map<string, Supplier>();
     suppliers.forEach((s) => {
-      map.set(s.name.trim().toLowerCase(), s);
-      map.set(s.code.trim().toLowerCase(), s);
+      byId.set(s.id, s);
+      if (s.name) byKey.set(s.name.trim().toLowerCase(), s);
+      if (s.code) byKey.set(s.code.trim().toLowerCase(), s);
     });
-    return map;
+    return { supplierLookup: byKey, supplierById: byId };
   }, [suppliers]);
 
-  // Trích xuất CHỈ HÓA ĐƠN MUA VÀO TỪ NHÀ CUNG CẤP (loại bỏ hoàn toàn CO, CQ, biên bản, hợp đồng khác)
+  // Trích xuất CHỈ HÓA ĐƠN MUA VÀO TỪ NHÀ CUNG CẤP (từ cả hồ sơ khách hàng và phiếu nhập kho)
   const allPurchaseInvoices = useMemo(() => {
     const list: SupplierPurchaseInvoice[] = [];
 
+    const parseFileSizeBytes = (doc: CustomerPdfDocument): number => {
+      let bytes = 0;
+      if (doc.fileSize) {
+        const kbMatch = doc.fileSize.match(/([\d.]+)\s*kb/i);
+        const mbMatch = doc.fileSize.match(/([\d.]+)\s*mb/i);
+        const bMatch = doc.fileSize.match(/([\d.]+)\s*b\b/i);
+        if (mbMatch) bytes = parseFloat(mbMatch[1]) * 1024 * 1024;
+        else if (kbMatch) bytes = parseFloat(kbMatch[1]) * 1024;
+        else if (bMatch) bytes = parseFloat(bMatch[1]);
+      }
+      if (bytes === 0 && doc.fileData) {
+        bytes = Math.round((doc.fileData.length * 3) / 4);
+      }
+      return bytes;
+    };
+
+    const parseDateParts = (dateStr?: string): { year: number; month: number; timestamp: number } => {
+      if (dateStr) {
+        const ymdMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (ymdMatch) {
+          const year = parseInt(ymdMatch[1], 10);
+          const month = parseInt(ymdMatch[2], 10);
+          const day = parseInt(ymdMatch[3], 10);
+          const localDate = new Date(year, month - 1, day, 12, 0, 0);
+          if (!isNaN(localDate.getTime())) {
+            return { year, month, timestamp: localDate.getTime() };
+          }
+        }
+        const d = new Date(dateStr);
+        if (!isNaN(d.getTime())) {
+          return { year: d.getFullYear(), month: d.getMonth() + 1, timestamp: d.getTime() };
+        }
+      }
+      const fallback = new Date();
+      return { year: fallback.getFullYear(), month: fallback.getMonth() + 1, timestamp: fallback.getTime() };
+    };
+
+    // 1. Hóa đơn từ hồ sơ khách hàng (chỉ lấy hóa đơn, loại bỏ CO/CQ và giấy tờ khác)
     customers.forEach((cust) => {
-      // Xác định nhà cung cấp từ các thiết bị công trình (Inverter, Pin lưu trữ, Tấm pin PV, Quạt gió)
       const primarySupplierName = 
         cust.inverters?.[0]?.distributor ||
         cust.batteries?.[0]?.distributor ||
@@ -133,7 +178,6 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
           const cat = (doc.category || '').toLowerCase().trim();
           const nameLower = (doc.name || '').toLowerCase().trim();
 
-          // TIÊU CHÍ LỌC TUYỆT ĐỐI: CHỈ LẤY HÓA ĐƠN MUA VÀO, KHÔNG LẤY CO, CQ HAY GIẤY TỜ KHÁC
           const isExplicitInvoice = cat === 'invoice';
           const isInvoiceKeyword = 
             nameLower.includes('hóa đơn') || 
@@ -156,31 +200,17 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
             nameLower.includes('hợp đồng') ||
             nameLower.includes('bien ban');
 
-          // Chỉ nhận nếu là Hóa đơn và không phải là CO/CQ
           if ((isExplicitInvoice || isInvoiceKeyword) && !isExcludedCoCq) {
-            // Xác định thời điểm hóa đơn
             const dateStr = doc.uploadedAt || cust.handoverDate || cust.createdAt;
-            const d = new Date(dateStr);
-            const validDate = isNaN(d.getTime()) ? new Date() : d;
-            const year = validDate.getFullYear();
-            const month = validDate.getMonth() + 1;
+            const { year, month, timestamp } = parseDateParts(dateStr);
             const monthKey = `${year}-${String(month).padStart(2, '0')}`;
             const monthLabel = `Tháng ${String(month).padStart(2, '0')}/${year}`;
-
-            // Ước lượng dung lượng bytes
-            let fileSizeBytes = 0;
-            if (doc.fileSize) {
-              const kbMatch = doc.fileSize.match(/([\d.]+)\s*kb/i);
-              const mbMatch = doc.fileSize.match(/([\d.]+)\s*mb/i);
-              if (mbMatch) fileSizeBytes = parseFloat(mbMatch[1]) * 1024 * 1024;
-              else if (kbMatch) fileSizeBytes = parseFloat(kbMatch[1]) * 1024;
-            }
-            if (fileSizeBytes === 0 && doc.fileData) {
-              fileSizeBytes = Math.round((doc.fileData.length * 3) / 4);
-            }
+            const fileSizeBytes = parseFileSizeBytes(doc);
 
             list.push({
               id: `${cust.id}_${doc.id}`,
+              sourceType: 'customer',
+              ownerId: cust.id,
               doc,
               customer: cust,
               supplierName: supplierDisplay,
@@ -192,20 +222,60 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
               monthLabel,
               invoiceDateFormatted: doc.uploadedAt ? formatDateVN(doc.uploadedAt) : formatDateVN(cust.handoverDate || cust.createdAt),
               fileSizeStr: doc.fileSize || (fileSizeBytes > 0 ? `${(fileSizeBytes / 1024).toFixed(1)} KB` : 'PDF'),
-              fileSizeBytes
+              fileSizeBytes,
+              sortTimestamp: timestamp
             });
           }
         });
       }
     });
 
-    // Sắp xếp ngày mới nhất lên đầu
-    return list.sort((a, b) => {
-      const tA = new Date(a.doc.uploadedAt || a.customer.createdAt).getTime() || 0;
-      const tB = new Date(b.doc.uploadedAt || b.customer.createdAt).getTime() || 0;
-      return tB - tA;
+    // 2. Hóa đơn PDF đính kèm trong Phiếu nhập kho từ Nhà cung cấp
+    goodsReceipts.forEach((rc) => {
+      if (!rc.pdfDocuments || !Array.isArray(rc.pdfDocuments) || rc.pdfDocuments.length === 0) return;
+
+      const foundSupplier =
+        (rc.supplierId ? supplierById.get(rc.supplierId) : undefined) ||
+        (rc.supplierName ? supplierLookup.get(rc.supplierName.trim().toLowerCase()) : undefined);
+      const supplierDisplay = foundSupplier ? foundSupplier.name : (rc.supplierName || 'Nhà Cung Cấp');
+      const supplierCodeDisplay = foundSupplier ? foundSupplier.code : undefined;
+      const supplierPhoneDisplay = foundSupplier?.phone || rc.supplierPhone;
+
+      rc.pdfDocuments.forEach((doc) => {
+        const cat = (doc.category || '').toLowerCase().trim();
+        if (cat && cat !== 'invoice') return;
+
+        const dateStr = rc.date || doc.uploadedAt || rc.createdAt;
+        const { year, month } = parseDateParts(dateStr);
+        const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+        const monthLabel = `Tháng ${String(month).padStart(2, '0')}/${year}`;
+        const fileSizeBytes = parseFileSizeBytes(doc);
+        const sortTimestamp = parseDateParts(doc.uploadedAt || rc.createdAt || rc.date).timestamp;
+
+        list.push({
+          id: `${rc.id}_${doc.id}`,
+          sourceType: 'goods_receipt',
+          ownerId: rc.id,
+          doc,
+          receipt: rc,
+          supplierName: supplierDisplay,
+          supplierCode: supplierCodeDisplay,
+          supplierPhone: supplierPhoneDisplay,
+          year,
+          month,
+          monthKey,
+          monthLabel,
+          invoiceDateFormatted: formatDateVN(dateStr),
+          fileSizeStr: doc.fileSize || (fileSizeBytes > 0 ? `${(fileSizeBytes / 1024).toFixed(1)} KB` : 'PDF'),
+          fileSizeBytes,
+          sortTimestamp
+        });
+      });
     });
-  }, [customers, supplierLookup]);
+
+    // Sắp xếp ngày mới nhất lên đầu
+    return list.sort((a, b) => b.sortTimestamp - a.sortTimestamp);
+  }, [customers, goodsReceipts, supplierLookup, supplierById]);
 
   // Danh sách các Năm có phát sinh hóa đơn mua vào
   const availableYears = useMemo(() => {
@@ -234,11 +304,20 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
         const q = searchQuery.toLowerCase().trim();
         const matchName = inv.doc.name.toLowerCase().includes(q);
         const matchSupplier = inv.supplierName.toLowerCase().includes(q);
-        const matchCustCode = inv.customer.customerCode.toLowerCase().includes(q);
-        const matchCustName = inv.customer.customerName.toLowerCase().includes(q);
-        const matchContract = (inv.customer.contractNumber || '').toLowerCase().includes(q);
-        const matchPhone = (inv.customer.phoneNumber || '').includes(q);
-        if (!matchName && !matchSupplier && !matchCustCode && !matchCustName && !matchContract && !matchPhone) {
+        const matchSupplierCode = (inv.supplierCode || '').toLowerCase().includes(q);
+        const matchSupplierPhone = (inv.supplierPhone || '').includes(q);
+        const matchCust = inv.customer
+          ? inv.customer.customerCode.toLowerCase().includes(q) ||
+            inv.customer.customerName.toLowerCase().includes(q) ||
+            (inv.customer.contractNumber || '').toLowerCase().includes(q) ||
+            (inv.customer.phoneNumber || '').includes(q)
+          : false;
+        const matchReceipt = inv.receipt
+          ? inv.receipt.receiptCode.toLowerCase().includes(q) ||
+            (inv.receipt.warehouseName || '').toLowerCase().includes(q) ||
+            (inv.receipt.delivererName || '').toLowerCase().includes(q)
+          : false;
+        if (!matchName && !matchSupplier && !matchSupplierCode && !matchSupplierPhone && !matchCust && !matchReceipt) {
           return false;
         }
       }
@@ -265,6 +344,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
           suppliers: new Set<string>(),
           suppliersListStr: '',
           customerCount: 0,
+          receiptCount: 0,
           totalFiles: 0,
           totalBytes: 0,
           totalSizeLabel: '0 KB'
@@ -284,6 +364,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
           suppliers: new Set<string>(),
           suppliersListStr: '',
           customerCount: 0,
+          receiptCount: 0,
           totalFiles: 0,
           totalBytes: 0,
           totalSizeLabel: '0 KB'
@@ -300,12 +381,14 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
     // Tính toán số lượng khách hàng và dung lượng hiển thị cho từng thư mục
     return Object.values(foldersMap)
       .map((f) => {
-        const uniqueCusts = new Set(f.invoices.map((i) => i.customer.id));
+        const uniqueCusts = new Set(f.invoices.filter((i) => i.customer).map((i) => i.customer!.id));
+        const uniqueReceipts = new Set(f.invoices.filter((i) => i.receipt).map((i) => i.receipt!.id));
         const totalKB = f.totalBytes / 1024;
         const totalSizeLabel = totalKB >= 1024 ? `${(totalKB / 1024).toFixed(1)} MB` : `${totalKB.toFixed(0)} KB`;
         return {
           ...f,
           customerCount: uniqueCusts.size,
+          receiptCount: uniqueReceipts.size,
           suppliersListStr: Array.from(f.suppliers).join(', '),
           totalSizeLabel: f.totalFiles > 0 ? totalSizeLabel : '0 KB'
         };
@@ -363,7 +446,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
       return;
     }
     setPreviewDoc(item.doc);
-    setPreviewCustomerId(item.customer.id);
+    setPreviewCustomerId(item.ownerId);
   };
 
   // Tải 1 hóa đơn PDF về máy (chỉ ai có quyền canDownload mới được tải)
@@ -379,7 +462,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
 
       let fileData: string | undefined = item.doc.fileData;
       if (!fileData) {
-        fileData = await resolvePdfFileData(item.customer.id, item.doc);
+        fileData = await resolvePdfFileData(item.ownerId, item.doc);
       }
 
       if (!fileData) {
@@ -423,7 +506,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
       try {
         let fileData: string | undefined = item.doc.fileData;
         if (!fileData) {
-          fileData = await resolvePdfFileData(item.customer.id, item.doc);
+          fileData = await resolvePdfFileData(item.ownerId, item.doc);
         }
         if (fileData) {
           const link = document.createElement('a');
@@ -455,16 +538,19 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
         invoiceCount: f.totalFiles,
         suppliersListStr: f.suppliersListStr,
         customerCount: f.customerCount,
+        receiptCount: f.receiptCount,
         totalSizeLabel: f.totalSizeLabel
       }));
 
       const detailsFormatted = filteredInvoices.map((inv) => ({
         monthLabel: inv.monthLabel,
         supplierName: inv.supplierCode ? `${inv.supplierCode} - ${inv.supplierName}` : inv.supplierName,
-        customerCode: inv.customer.customerCode,
-        customerName: inv.customer.customerName,
-        phoneNumber: inv.customer.phoneNumber || '',
-        address: inv.customer.address || '',
+        customerCode: inv.customer ? inv.customer.customerCode : (inv.receipt?.receiptCode || ''),
+        customerName: inv.customer
+          ? inv.customer.customerName
+          : `Phiếu nhập kho${inv.receipt?.warehouseName ? ` (${inv.receipt.warehouseName})` : ''}`,
+        phoneNumber: inv.customer ? (inv.customer.phoneNumber || '') : (inv.supplierPhone || ''),
+        address: inv.customer ? (inv.customer.address || '') : (inv.receipt?.supplierAddress || ''),
         fileName: inv.doc.name,
         fileSize: inv.fileSizeStr,
         uploadedAt: inv.invoiceDateFormatted
@@ -566,7 +652,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo tên file HĐ, nhà cung cấp (HOÀNG GIA...), mã KH, chủ đầu tư..."
+              placeholder="Tìm theo tên file HĐ, nhà cung cấp, mã phiếu PN, mã KH, chủ đầu tư..."
               className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:bg-white focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition"
             />
             {searchQuery && (
@@ -741,8 +827,18 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
                                 <Building2 className="w-3 h-3 text-emerald-600" />
                                 <span>NCC: {folder.suppliersListStr || 'Nhiều NCC'}</span>
                               </span>
-                              <span className="text-slate-300">•</span>
-                              <span>{folder.customerCount} Trạm công trình</span>
+                              {folder.customerCount > 0 && (
+                                <>
+                                  <span className="text-slate-300">•</span>
+                                  <span>{folder.customerCount} Trạm công trình</span>
+                                </>
+                              )}
+                              {folder.receiptCount > 0 && (
+                                <>
+                                  <span className="text-slate-300">•</span>
+                                  <span>{folder.receiptCount} Phiếu nhập kho</span>
+                                </>
+                              )}
                               <span className="text-slate-300">•</span>
                               <span className="font-mono text-slate-600 font-semibold">{folder.totalSizeLabel}</span>
                             </>
@@ -834,24 +930,47 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
                                 {inv.doc.name}
                               </div>
 
-                              {/* Thông tin Khách hàng / Công trình mua thiết bị */}
+                              {/* Thông tin Khách hàng / Phiếu nhập kho */}
                               <div className="mt-2.5 pt-2 border-t border-slate-200/80 text-[11px] space-y-1 text-slate-600">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-bold text-slate-800 flex items-center gap-1 truncate">
-                                    <User className="w-3 h-3 text-slate-400 shrink-0" />
-                                    <span className="truncate">{inv.customer.customerName}</span>
-                                  </span>
-                                  <span className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1 rounded font-bold shrink-0">
-                                    {inv.customer.customerCode}
-                                  </span>
-                                </div>
+                                {inv.customer ? (
+                                  <>
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-bold text-slate-800 flex items-center gap-1 truncate">
+                                        <User className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span className="truncate">{inv.customer.customerName}</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] text-indigo-700 bg-indigo-50 px-1 rounded font-bold shrink-0">
+                                        {inv.customer.customerCode}
+                                      </span>
+                                    </div>
 
-                                {inv.customer.address && (
-                                  <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate" title={inv.customer.address}>
-                                    <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                                    <span className="truncate">{inv.customer.address}</span>
-                                  </div>
-                                )}
+                                    {inv.customer.address && (
+                                      <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate" title={inv.customer.address}>
+                                        <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span className="truncate">{inv.customer.address}</span>
+                                      </div>
+                                    )}
+                                  </>
+                                ) : inv.receipt ? (
+                                  <>
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-bold text-slate-800 flex items-center gap-1 truncate">
+                                        <Receipt className="w-3 h-3 text-emerald-600 shrink-0" />
+                                        <span className="truncate">Phiếu nhập kho</span>
+                                      </span>
+                                      <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded font-bold shrink-0">
+                                        {inv.receipt.receiptCode}
+                                      </span>
+                                    </div>
+
+                                    {inv.receipt.warehouseName && (
+                                      <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate" title={inv.receipt.warehouseName}>
+                                        <FileText className="w-3 h-3 text-slate-400 shrink-0" />
+                                        <span className="truncate">{inv.receipt.warehouseName}</span>
+                                      </div>
+                                    )}
+                                  </>
+                                ) : null}
 
                                 <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
                                   <span className="flex items-center gap-1">
@@ -909,7 +1028,7 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
                               <th className="py-2.5 px-3 text-center w-12">STT</th>
                               <th className="py-2.5 px-3">Tên File Hóa Đơn (.PDF)</th>
                               <th className="py-2.5 px-3">Nhà Cung Cấp Xuất HĐ</th>
-                              <th className="py-2.5 px-3">Khách Hàng / Công Trình</th>
+                              <th className="py-2.5 px-3">Khách Hàng / Phiếu Nhập</th>
                               <th className="py-2.5 px-3 text-center">Dung Lượng</th>
                               <th className="py-2.5 px-3 text-center">Ngày Hóa Đơn</th>
                               <th className="py-2.5 px-3 text-center w-28">Thao Tác</th>
@@ -939,12 +1058,25 @@ export const MonthlyDocumentStatsReport: React.FC = () => {
                                   </span>
                                 </td>
                                 <td className="py-2 px-3 text-slate-700">
-                                  <div className="font-semibold text-slate-800">
-                                    {inv.customer.customerName}
-                                  </div>
-                                  <div className="text-[10px] text-slate-400 font-mono">
-                                    {inv.customer.customerCode} • {inv.customer.phoneNumber || 'Không có SĐT'}
-                                  </div>
+                                  {inv.customer ? (
+                                    <>
+                                      <div className="font-semibold text-slate-800">
+                                        {inv.customer.customerName}
+                                      </div>
+                                      <div className="text-[10px] text-slate-400 font-mono">
+                                        {inv.customer.customerCode} • {inv.customer.phoneNumber || 'Không có SĐT'}
+                                      </div>
+                                    </>
+                                  ) : inv.receipt ? (
+                                    <>
+                                      <div className="font-semibold text-slate-800">
+                                        Phiếu nhập kho
+                                      </div>
+                                      <div className="text-[10px] text-emerald-700 font-mono">
+                                        {inv.receipt.receiptCode}
+                                      </div>
+                                    </>
+                                  ) : null}
                                 </td>
                                 <td className="py-2 px-3 text-center font-mono text-[10.5px] text-slate-500">
                                   {inv.fileSizeStr}

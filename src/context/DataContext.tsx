@@ -1,11 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { 
   collection, 
   onSnapshot, 
   doc, 
   setDoc, 
   updateDoc, 
-  deleteDoc, 
+  deleteDoc,
+  deleteField,
   getDocs,
   query,
   where
@@ -32,7 +33,8 @@ import {
   ExpenseCategory,
   Supplier,
   GoodsReceiptNote,
-  GoodsReceiptItem
+  GoodsReceiptItem,
+  CustomerPdfDocument
 } from '../types';
 import { useAuth } from './AuthContext';
 import { formatDateVN, generateMaintenanceCode } from '../utils/dateUtils';
@@ -73,7 +75,7 @@ interface DataContextType {
   deleteMaintenanceRecord: (id: string) => Promise<void>;
   
   // Danh mục Vật tư hàng hóa & Phiếu nhập kho đa mặt hàng
-  addInventoryItem: (item: Omit<InventoryItem, 'id'>) => Promise<void>;
+  addInventoryItem: (item: Omit<InventoryItem, 'id'>) => Promise<InventoryItem>;
   updateInventoryItem: (id: string, item: Partial<InventoryItem>) => Promise<void>;
   deleteInventoryItem: (id: string, force?: boolean) => Promise<{ success: boolean; error?: string }>;
   generateNextItemCode: () => string;
@@ -81,6 +83,7 @@ interface DataContextType {
   recordInventoryTransaction: (trans: Omit<InventoryTransaction, 'id' | 'transactionCode'>) => Promise<void>;
   generateNextReceiptCode: () => string;
   recordGoodsReceipt: (receipt: Omit<GoodsReceiptNote, 'id' | 'receiptCode' | 'createdAt'> & { customReceiptCode?: string }) => Promise<GoodsReceiptNote>;
+  updateGoodsReceiptPdfs: (receiptId: string, pdfDocuments: CustomerPdfDocument[]) => Promise<void>;
   deleteGoodsReceipt: (id: string) => Promise<{ success: boolean; error?: string }>;
   purgeTestInventoryAndReceipts: () => Promise<{ success: boolean; deletedCount?: number; error?: string }>;
   
@@ -131,6 +134,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Guard against duplicate maintenance ticket creations
   const pendingMaintenanceRef = React.useRef<Set<string>>(new Set());
 
+  // Track legacy Firestore documents still containing the removed invoiceNumber field
+  const [legacyInvoiceReceiptIds, setLegacyInvoiceReceiptIds] = useState<string[]>([]);
+  const [legacyInvoiceTransIds, setLegacyInvoiceTransIds] = useState<string[]>([]);
+  const cleanedLegacyInvoiceKeysRef = useRef<Set<string>>(new Set());
+
   // Explicit fetch function to guarantee fresh retrieval directly from Firestore
   const refreshData = async () => {
     try {
@@ -158,10 +166,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const invList: InventoryItem[] = [];
       invSnap.forEach((d) => invList.push({ ...d.data(), id: d.id } as InventoryItem));
-      setInventory(invList);
+      setInventory(invList.sort((a, b) => (a.code || '').localeCompare(b.code || '')));
 
       const invTransList: InventoryTransaction[] = [];
-      invTransSnap.forEach((d) => invTransList.push({ ...d.data(), id: d.id } as InventoryTransaction));
+      invTransSnap.forEach((d) => {
+        const raw = d.data() as Record<string, any>;
+        const { invoiceNumber: _removed, ...rest } = raw;
+        invTransList.push({ ...rest, id: d.id } as InventoryTransaction);
+      });
       setInventoryTransactions(invTransList.sort((a, b) => (b.date || '').localeCompare(a.date || '')));
 
       const cashList: CashTransaction[] = [];
@@ -185,7 +197,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSuppliers(supList.sort((a, b) => (a.code || '').localeCompare(b.code || '')));
 
       const receiptList: GoodsReceiptNote[] = [];
-      receiptSnap.forEach((d) => receiptList.push({ ...d.data(), id: d.id } as GoodsReceiptNote));
+      receiptSnap.forEach((d) => {
+        const raw = d.data() as Record<string, any>;
+        const { invoiceNumber: _removed, ...rest } = raw;
+        receiptList.push({ ...rest, id: d.id } as GoodsReceiptNote);
+      });
       setGoodsReceipts(receiptList.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '')));
 
       setIsOnline(true);
@@ -221,13 +237,26 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubInv = onSnapshot(collection(db, 'inventory'), (snapshot) => {
       const list: InventoryItem[] = [];
       snapshot.forEach((d) => list.push({ ...d.data(), id: d.id } as InventoryItem));
-      setInventory(list);
-    }, () => {});
+      setInventory(list.sort((a, b) => (a.code || '').localeCompare(b.code || '')));
+    }, (error) => {
+      console.warn('Inventory live sync note:', error);
+    });
 
     // Listen to inventory transactions in real time
     const unsubInvTrans = onSnapshot(collection(db, 'inventoryTransactions'), (snapshot) => {
       const list: InventoryTransaction[] = [];
-      snapshot.forEach((d) => list.push({ ...d.data(), id: d.id } as InventoryTransaction));
+      const legacyIds: string[] = [];
+      snapshot.forEach((d) => {
+        const raw = d.data() as Record<string, any>;
+        if (Object.prototype.hasOwnProperty.call(raw, 'invoiceNumber')) {
+          legacyIds.push(d.id);
+        }
+        const { invoiceNumber: _removed, ...rest } = raw;
+        list.push({ ...rest, id: d.id } as InventoryTransaction);
+      });
+      if (legacyIds.length > 0) {
+        setLegacyInvoiceTransIds(legacyIds);
+      }
       setInventoryTransactions(list.sort((a, b) => (b.date || '').localeCompare(a.date || '')));
     }, () => {});
 
@@ -301,7 +330,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Listen to goods receipts in real time
     const unsubReceipt = onSnapshot(collection(db, 'goodsReceipts'), (snapshot) => {
       const list: GoodsReceiptNote[] = [];
-      snapshot.forEach((d) => list.push({ ...d.data(), id: d.id } as GoodsReceiptNote));
+      const legacyIds: string[] = [];
+      snapshot.forEach((d) => {
+        const raw = d.data() as Record<string, any>;
+        if (Object.prototype.hasOwnProperty.call(raw, 'invoiceNumber')) {
+          legacyIds.push(d.id);
+        }
+        const { invoiceNumber: _removed, ...rest } = raw;
+        list.push({ ...rest, id: d.id } as GoodsReceiptNote);
+      });
+      if (legacyIds.length > 0) {
+        setLegacyInvoiceReceiptIds(legacyIds);
+      }
       setGoodsReceipts(list.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '')));
     }, () => {});
 
@@ -317,6 +357,39 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubReceipt();
     };
   }, []);
+
+  // Remove obsolete invoiceNumber field from existing Firestore records once an authorized user loads the app
+  useEffect(() => {
+    if (!currentUser || (currentUser.role !== 'admin' && !hasPermission('inventory_import'))) return;
+    const targets: Array<{ col: 'goodsReceipts' | 'inventoryTransactions'; id: string }> = [];
+    for (const id of legacyInvoiceReceiptIds) {
+      const key = `goodsReceipts:${id}`;
+      if (!cleanedLegacyInvoiceKeysRef.current.has(key)) {
+        cleanedLegacyInvoiceKeysRef.current.add(key);
+        targets.push({ col: 'goodsReceipts', id });
+      }
+    }
+    for (const id of legacyInvoiceTransIds) {
+      const key = `inventoryTransactions:${id}`;
+      if (!cleanedLegacyInvoiceKeysRef.current.has(key)) {
+        cleanedLegacyInvoiceKeysRef.current.add(key);
+        targets.push({ col: 'inventoryTransactions', id });
+      }
+    }
+    if (targets.length === 0) return;
+
+    Promise.all(
+      targets.map(({ col, id }) =>
+        updateDoc(doc(db, col, id), { invoiceNumber: deleteField() }).catch((err) => {
+          cleanedLegacyInvoiceKeysRef.current.delete(`${col}:${id}`);
+          console.warn(`Could not remove legacy invoiceNumber from ${col}/${id}:`, err);
+        })
+      )
+    ).finally(() => {
+      setLegacyInvoiceReceiptIds([]);
+      setLegacyInvoiceTransIds([]);
+    });
+  }, [currentUser?.id, currentUser?.role, legacyInvoiceReceiptIds, legacyInvoiceTransIds]);
 
   const logActivity = (action: string, detail: string) => {
     if (!currentUser) return;
@@ -830,22 +903,27 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const addInventoryItem = async (item: Omit<InventoryItem, 'id'>) => {
+  const addInventoryItem = async (item: Omit<InventoryItem, 'id'>): Promise<InventoryItem> => {
     if (!hasPermission('catalog_item_manage') && !hasPermission('inventory_item_create')) {
       throw new Error('Bạn không có quyền thêm vật tư!');
     }
     const id = `item_${Date.now()}`;
     const newItem: InventoryItem = { ...item, id };
+    const cleanItem = Object.fromEntries(
+      Object.entries(newItem).filter(([, v]) => v !== undefined)
+    ) as InventoryItem;
     try {
-      await setDoc(doc(db, 'inventory', id), newItem);
+      await setDoc(doc(db, 'inventory', id), cleanItem);
     } catch (e) {
       console.warn('Item stored locally:', e);
     }
     setInventory(prev => {
       const exists = prev.some(i => i.id === id);
-      return exists ? prev : [newItem, ...prev];
+      if (exists) return prev;
+      return [cleanItem, ...prev].sort((a, b) => (a.code || '').localeCompare(b.code || ''));
     });
     logActivity('Thêm danh mục vật tư', `Tạo vật tư [${item.code}] ${item.name}`);
+    return cleanItem;
   };
 
   const updateInventoryItem = async (id: string, updates: Partial<InventoryItem>) => {
@@ -1152,82 +1230,278 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const recordGoodsReceipt = async (
-    receiptData: Omit<GoodsReceiptNote, 'id' | 'receiptCode' | 'createdAt'> & { customReceiptCode?: string }
+    receiptData: Omit<GoodsReceiptNote, 'id' | 'receiptCode' | 'createdAt'> & {
+      customReceiptCode?: string;
+    }
   ): Promise<GoodsReceiptNote> => {
     if (!hasPermission('inventory_import')) {
       throw new Error('Bạn không có quyền lập phiếu nhập kho!');
     }
-    const id = `receipt_${Date.now()}`;
-    const receiptCode = receiptData.customReceiptCode || generateNextReceiptCode();
-    const now = new Date().toISOString();
 
-    const fullReceipt: GoodsReceiptNote = {
-      ...receiptData,
-      id,
-      receiptCode,
-      createdAt: now
+    const stripUndefined = <T extends Record<string, any>>(obj: T): T => {
+      const result: Record<string, any> = {};
+      Object.keys(obj).forEach((key) => {
+        if (obj[key] !== undefined) {
+          result[key] = obj[key];
+        }
+      });
+      return result as T;
     };
 
-    // 1. Cập nhật tồn kho từng mặt hàng & ghi nhận transaction tương ứng
-    for (const it of receiptData.items) {
-      const targetItem = inventory.find(i => i.id === it.itemId || i.code === it.itemCode);
-      const addedQty = Number(it.actualQuantity) || 0;
+    const roundQty = (val: number): number => Math.round(val * 10000) / 10000;
 
-      if (targetItem) {
-        const newStock = targetItem.stockQuantity + addedQty;
-        try {
-          await updateDoc(doc(db, 'inventory', targetItem.id), { stockQuantity: newStock });
-        } catch (e) {
-          console.warn('Update stock locally:', e);
-        }
-        setInventory(prev => prev.map(inv => inv.id === targetItem.id ? { ...inv, stockQuantity: newStock } : inv));
+    const { customReceiptCode, pdfDocuments: rawPdfDocs, items: rawItems, ...restReceiptData } = receiptData;
+
+    // Kiểm tra trước toàn bộ mặt hàng phải tồn tại trong Danh mục vật tư hàng hóa (tránh ghi dở dang)
+    const inventoryByKey = new Map<string, InventoryItem>();
+    for (const inv of inventory) {
+      inventoryByKey.set(`id:${inv.id}`, inv);
+      if (inv.code) {
+        inventoryByKey.set(`code:${inv.code.trim().toUpperCase()}`, inv);
       }
+    }
+    if (!Array.isArray(rawItems) || rawItems.length === 0) {
+      throw new Error('Phiếu nhập kho cần có ít nhất 1 mặt hàng!');
+    }
+    for (let i = 0; i < rawItems.length; i++) {
+      const it = rawItems[i];
+      const codeKey = (it.itemCode || '').trim().toUpperCase();
+      const matched =
+        (it.itemId ? inventoryByKey.get(`id:${it.itemId}`) : undefined) ||
+        (!it.itemId && codeKey ? inventoryByKey.get(`code:${codeKey}`) : undefined);
+      if (!matched) {
+        throw new Error(
+          `Dòng ${i + 1}: Vật tư "${it.itemCode || it.itemName || '(chưa chọn)'}" không tồn tại trong Danh mục vật tư hàng hóa!`
+        );
+      }
+    }
 
-      // Tạo giao dịch tương ứng với cùng mã phiếu nhập receiptCode
-      const transId = `trans_${Date.now()}_${it.itemCode}`;
-      const trans: InventoryTransaction = {
+    const id = `receipt_${Date.now()}`;
+    const receiptCode = customReceiptCode || generateNextReceiptCode();
+    const now = new Date().toISOString();
+
+    const pdfDocumentsToSave: CustomerPdfDocument[] =
+      hasPermission('customer_pdf_view') && Array.isArray(rawPdfDocs) ? rawPdfDocs : [];
+
+    // Persist full PDF invoice files to IndexedDB & shared Firestore collection
+    if (pdfDocumentsToSave.length > 0) {
+      try {
+        await persistCustomerPdfFiles(id, pdfDocumentsToSave);
+      } catch (e) {
+        console.warn('Receipt PDF persist error:', e);
+      }
+    }
+
+    const sanitizedPdfs = sanitizePdfDocsForCustomerDoc(pdfDocumentsToSave);
+
+    // 1. Theo dõi tồn kho đang chạy để cộng dồn chính xác nếu cùng 1 vật tư xuất hiện nhiều dòng
+    const stockByItemId = new Map<string, number>();
+    for (const inv of inventory) {
+      stockByItemId.set(inv.id, Number(inv.stockQuantity) || 0);
+    }
+
+    const updatedInventoryStocks = new Map<string, number>();
+    const createdTransactions: InventoryTransaction[] = [];
+    const resolvedItems: GoodsReceiptItem[] = [];
+    const baseTimestamp = Date.now();
+
+    for (let rowIndex = 0; rowIndex < rawItems.length; rowIndex++) {
+      const it = rawItems[rowIndex];
+      const codeKey = (it.itemCode || '').trim().toUpperCase();
+      const targetItem = (
+        (it.itemId ? inventoryByKey.get(`id:${it.itemId}`) : undefined) ||
+        inventoryByKey.get(`code:${codeKey}`)
+      )!;
+
+      const addedQty = roundQty(Math.max(0, Number(it.actualQuantity) || 0));
+      const rawDocQty = Number(it.docQuantity);
+      const docQty =
+        it.docQuantity !== undefined && it.docQuantity !== null && !Number.isNaN(rawDocQty)
+          ? roundQty(Math.max(0, rawDocQty))
+          : addedQty;
+      const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+      const lineTotal = Math.round(addedQty * unitPrice);
+      const specification = (it.specification || '').trim();
+      const itemNotes = (it.notes || '').trim();
+
+      // Lấy chính xác 100% mã, tên, nhóm, hãng, ĐVT từ Danh mục vật tư hàng hóa
+      const resolvedItemId = targetItem.id;
+      const resolvedItemCode = targetItem.code;
+      const resolvedItemName = targetItem.name;
+      const resolvedCategory = targetItem.category;
+      const resolvedBrand = (targetItem.brand || '').trim();
+      const resolvedUnit = targetItem.unit || 'Cái';
+
+      const currentStock = stockByItemId.get(targetItem.id) ?? (Number(targetItem.stockQuantity) || 0);
+      const newStock = roundQty(currentStock + addedQty);
+      stockByItemId.set(targetItem.id, newStock);
+      updatedInventoryStocks.set(targetItem.id, newStock);
+
+      const cleanItem: GoodsReceiptItem = stripUndefined({
+        itemId: resolvedItemId,
+        itemCode: resolvedItemCode,
+        itemName: resolvedItemName,
+        category: resolvedCategory,
+        brand: resolvedBrand || undefined,
+        specification: specification || undefined,
+        unit: resolvedUnit,
+        docQuantity: docQty,
+        actualQuantity: addedQty,
+        unitPrice,
+        totalAmount: lineTotal,
+        notes: itemNotes || undefined,
+      });
+      resolvedItems.push(cleanItem);
+
+      // Tạo giao dịch tương ứng với ID duy nhất (tránh trùng khi cùng mã vật tư ở nhiều dòng)
+      const transId = `trans_${baseTimestamp}_${rowIndex}_${Math.random().toString(36).slice(2, 6)}`;
+      const trans: InventoryTransaction = stripUndefined({
         id: transId,
         transactionCode: receiptCode,
         type: 'IN',
-        itemId: it.itemId,
-        itemCode: it.itemCode,
-        itemName: it.itemName,
+        itemId: resolvedItemId,
+        itemCode: resolvedItemCode,
+        itemName: resolvedItemName,
         quantity: addedQty,
-        unitPrice: Number(it.unitPrice),
-        totalAmount: Number(it.totalAmount),
-        supplierRef: receiptData.supplierName,
-        notes: it.notes || receiptData.notes || `Nhập theo phiếu ${receiptCode}`,
-        createdBy: receiptData.createdBy,
-        date: receiptData.date,
+        unitPrice,
+        totalAmount: lineTotal,
+        supplierRef: restReceiptData.supplierName,
+        notes: itemNotes || restReceiptData.notes || `Nhập theo phiếu ${receiptCode}`,
+        createdBy: restReceiptData.createdBy,
+        date: restReceiptData.date,
         receiptId: id,
-        receiptCode: receiptCode,
-        delivererName: receiptData.delivererName,
-        warehouseName: receiptData.warehouseName,
-        invoiceNumber: receiptData.invoiceNumber
-      };
+        receiptCode,
+        delivererName: restReceiptData.delivererName,
+        warehouseName: restReceiptData.warehouseName,
+      });
 
       try {
         await setDoc(doc(db, 'inventoryTransactions', transId), trans);
       } catch (e) {
         console.warn('Transaction stored locally:', e);
       }
-      setInventoryTransactions(prev => [trans, ...prev]);
+      createdTransactions.push(trans);
     }
 
-    // 2. Lưu phiếu nhập kho hoàn chỉnh vào Firestore
+    // 2. Cập nhật tồn kho một lần cho mỗi mặt hàng có thay đổi
+    for (const [invId, newStock] of updatedInventoryStocks.entries()) {
+      try {
+        await updateDoc(doc(db, 'inventory', invId), { stockQuantity: newStock });
+      } catch (e) {
+        console.warn('Update stock locally:', e);
+      }
+    }
+
+    if (updatedInventoryStocks.size > 0) {
+      setInventory((prev) =>
+        prev.map((inv) =>
+          updatedInventoryStocks.has(inv.id)
+            ? { ...inv, stockQuantity: updatedInventoryStocks.get(inv.id)! }
+            : inv
+        )
+      );
+    }
+
+    if (createdTransactions.length > 0) {
+      setInventoryTransactions((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const toAdd = createdTransactions.filter((t) => !existingIds.has(t.id));
+        return [...toAdd, ...prev];
+      });
+    }
+
+    // 3. Lưu phiếu nhập kho hoàn chỉnh vào Firestore (loại bỏ toàn bộ trường undefined)
+    const computedTotalQty = roundQty(
+      resolvedItems.reduce((sum, it) => sum + (Number(it.actualQuantity) || 0), 0)
+    );
+    const computedSubtotal = resolvedItems.reduce(
+      (sum, it) => sum + (Number(it.totalAmount) || 0),
+      0
+    );
+    const vatRate = Math.max(0, Number(restReceiptData.vatRate) || 0);
+    const vatAmount = Math.round((computedSubtotal * vatRate) / 100);
+    const computedTotalAmount = computedSubtotal + vatAmount;
+
+    const fullReceipt: GoodsReceiptNote = stripUndefined({
+      ...restReceiptData,
+      warehouseLocation: (restReceiptData.warehouseLocation || '').trim() || undefined,
+      debitAccount: (restReceiptData.debitAccount || '').trim() || undefined,
+      creditAccount: (restReceiptData.creditAccount || '').trim() || undefined,
+      storekeeperName: (restReceiptData.storekeeperName || '').trim() || undefined,
+      chiefAccountantName: (restReceiptData.chiefAccountantName || '').trim() || undefined,
+      items: resolvedItems,
+      totalQuantity: computedTotalQty,
+      subtotalAmount: computedSubtotal,
+      vatRate,
+      vatAmount,
+      totalAmount: computedTotalAmount,
+      id,
+      receiptCode,
+      pdfDocuments: sanitizedPdfs,
+      createdAt: now,
+    });
+
+    const inMemoryReceipt: GoodsReceiptNote = {
+      ...fullReceipt,
+      pdfDocuments: pdfDocumentsToSave,
+    };
+
     try {
       await setDoc(doc(db, 'goodsReceipts', id), fullReceipt);
     } catch (e) {
       console.warn('Receipt saved locally:', e);
     }
-    setGoodsReceipts(prev => [fullReceipt, ...prev.filter(r => r.id !== id)]);
+    setGoodsReceipts((prev) => [inMemoryReceipt, ...prev.filter((r) => r.id !== id)]);
 
     logActivity(
       'Lập phiếu nhập kho',
-      `Phiếu [${receiptCode}] gồm ${receiptData.items.length} mặt hàng, tổng số lượng: ${receiptData.totalQuantity}, tổng tiền: ${receiptData.totalAmount.toLocaleString('vi-VN')} đ (NCC: ${receiptData.supplierName})`
+      `Phiếu [${receiptCode}] gồm ${resolvedItems.length} mặt hàng, tổng số lượng: ${computedTotalQty}, tổng tiền: ${computedTotalAmount.toLocaleString('vi-VN')} đ (NCC: ${restReceiptData.supplierName})${pdfDocumentsToSave.length > 0 ? ` • Đính kèm ${pdfDocumentsToSave.length} file PDF hóa đơn` : ''}`
     );
 
-    return fullReceipt;
+    return inMemoryReceipt;
+  };
+
+  const updateGoodsReceiptPdfs = async (
+    receiptId: string,
+    pdfDocuments: CustomerPdfDocument[]
+  ): Promise<void> => {
+    if (!hasPermission('inventory_import') || !hasPermission('customer_pdf_view')) {
+      throw new Error('Bạn không có quyền cập nhật file hóa đơn cho phiếu nhập kho!');
+    }
+    const target = goodsReceipts.find(r => r.id === receiptId);
+    if (!target) {
+      throw new Error('Không tìm thấy phiếu nhập kho!');
+    }
+
+    const nextIds = new Set(pdfDocuments.map(d => d.id));
+    const removedDocs = (target.pdfDocuments || []).filter(d => !nextIds.has(d.id));
+
+    if (pdfDocuments.length > 0) {
+      try {
+        await persistCustomerPdfFiles(receiptId, pdfDocuments);
+      } catch (e) {
+        console.warn('Receipt PDF persist error:', e);
+      }
+    }
+
+    const sanitizedPdfs = sanitizePdfDocsForCustomerDoc(pdfDocuments);
+
+    await updateDoc(doc(db, 'goodsReceipts', receiptId), {
+      pdfDocuments: sanitizedPdfs
+    });
+
+    for (const oldDoc of removedDocs) {
+      await removePdfFileFromStorage(receiptId, oldDoc.id);
+    }
+
+    setGoodsReceipts(prev =>
+      prev.map(r => (r.id === receiptId ? { ...r, pdfDocuments } : r))
+    );
+
+    logActivity(
+      'Cập nhật hóa đơn phiếu nhập',
+      `Cập nhật ${pdfDocuments.length} file PDF hóa đơn cho phiếu [${target.receiptCode}]`
+    );
   };
 
   const deleteGoodsReceipt = async (id: string): Promise<{ success: boolean; error?: string }> => {
@@ -1238,18 +1512,34 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!target) return { success: false, error: 'Không tìm thấy phiếu nhập kho' };
 
     try {
-      // 1. Trừ lại số lượng tồn kho tương ứng đã nhập
+      // 1. Trừ lại số lượng tồn kho tương ứng đã nhập (cộng dồn nếu cùng mặt hàng có nhiều dòng)
+      const rollbackStockMap = new Map<string, number>();
       for (const it of target.items) {
         const item = inventory.find(i => i.id === it.itemId || i.code === it.itemCode);
         if (item) {
-          const rolledBackStock = Math.max(0, item.stockQuantity - (Number(it.actualQuantity) || 0));
-          try {
-            await updateDoc(doc(db, 'inventory', item.id), { stockQuantity: rolledBackStock });
-          } catch (e) {
-            console.warn('Rollback stock locally:', e);
-          }
-          setInventory(prev => prev.map(inv => inv.id === item.id ? { ...inv, stockQuantity: rolledBackStock } : inv));
+          const currentStock = rollbackStockMap.get(item.id) ?? (Number(item.stockQuantity) || 0);
+          const rolledBackStock = Math.max(
+            0,
+            Math.round((currentStock - (Number(it.actualQuantity) || 0)) * 10000) / 10000
+          );
+          rollbackStockMap.set(item.id, rolledBackStock);
         }
+      }
+      for (const [itemId, rolledBackStock] of rollbackStockMap.entries()) {
+        try {
+          await updateDoc(doc(db, 'inventory', itemId), { stockQuantity: rolledBackStock });
+        } catch (e) {
+          console.warn('Rollback stock locally:', e);
+        }
+      }
+      if (rollbackStockMap.size > 0) {
+        setInventory(prev =>
+          prev.map(inv =>
+            rollbackStockMap.has(inv.id)
+              ? { ...inv, stockQuantity: rollbackStockMap.get(inv.id)! }
+              : inv
+          )
+        );
       }
 
       // 2. Xóa các giao dịch liên quan đến phiếu
@@ -1263,7 +1553,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setInventoryTransactions(prev => prev.filter(t => t.receiptId !== id && t.transactionCode !== target.receiptCode));
 
-      // 3. Xóa document phiếu nhập kho
+      // 3. Xóa các file PDF hóa đơn đính kèm của phiếu (nếu có)
+      if (target.pdfDocuments && target.pdfDocuments.length > 0) {
+        for (const pdfDoc of target.pdfDocuments) {
+          await removePdfFileFromStorage(id, pdfDoc.id);
+        }
+      }
+
+      // 4. Xóa document phiếu nhập kho
       await deleteDoc(doc(db, 'goodsReceipts', id));
       setGoodsReceipts(prev => prev.filter(r => r.id !== id));
 
@@ -1389,6 +1686,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recordInventoryTransaction,
         generateNextReceiptCode,
         recordGoodsReceipt,
+        updateGoodsReceiptPdfs,
         deleteGoodsReceipt,
         purgeTestInventoryAndReceipts: async () =>
           currentUser?.role === 'admin'

@@ -155,7 +155,6 @@ export interface InventoryTransaction {
   receiptCode?: string;
   delivererName?: string;
   warehouseName?: string;
-  invoiceNumber?: string;
 }
 
 // Chi tiết mặt hàng trong Phiếu nhập kho đa mặt hàng
@@ -166,12 +165,18 @@ export interface GoodsReceiptItem {
   itemName: string;
   category?: ItemCategory;
   brand?: string;
+  specification?: string; // Nhãn hiệu, quy cách, phẩm chất
   unit: string;
   docQuantity: number; // Số lượng theo chứng từ
   actualQuantity: number; // Số lượng thực nhập
   unitPrice: number;
   totalAmount: number;
   notes?: string;
+}
+
+// Dữ liệu đầu vào cho từng dòng khi lập phiếu (cho phép tùy chọn tạo nhanh vào danh mục)
+export interface GoodsReceiptItemInput extends GoodsReceiptItem {
+  saveToCatalog?: boolean;
 }
 
 // Phiếu nhập kho hoàn chỉnh (Mẫu số 01 - VT theo TT 200/2014/TT-BTC)
@@ -187,11 +192,18 @@ export interface GoodsReceiptNote {
   delivererName: string; // Họ tên người giao hàng
   warehouseName: string; // Kho nhập (Kho chính 3TGE, Kho A, Kho B...)
   warehouseLocation?: string; // Địa điểm kho
-  invoiceNumber?: string; // Hóa đơn / Chứng từ kèm theo
+  debitAccount?: string; // Tài khoản Nợ (VD: 152, 156)
+  creditAccount?: string; // Tài khoản Có (VD: 331, 111)
+  pdfDocuments?: CustomerPdfDocument[]; // Danh sách file .pdf hóa đơn đính kèm
   reason?: string; // Lý do nhập kho
   items: GoodsReceiptItem[];
   totalQuantity: number;
-  totalAmount: number;
+  subtotalAmount?: number; // Cộng tiền hàng trước thuế
+  vatRate?: number; // Thuế suất GTGT (%, VD: 0, 5, 8, 10)
+  vatAmount?: number; // Tiền thuế GTGT
+  totalAmount: number; // Tổng tiền thanh toán
+  storekeeperName?: string; // Thủ kho
+  chiefAccountantName?: string; // Kế toán trưởng / Giám đốc
   notes?: string;
   createdBy: string;
   createdAt: string;

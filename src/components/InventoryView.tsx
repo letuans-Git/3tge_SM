@@ -19,15 +19,18 @@ import {
   CheckCircle2,
   Receipt,
   ShieldAlert,
-  HelpCircle
+  HelpCircle,
+  Check,
+  AlertCircle
 } from 'lucide-react';
-import { InventoryItem, InventoryTransaction, ItemCategory, InventoryType, GoodsReceiptNote } from '../types';
+import { InventoryItem, InventoryTransaction, ItemCategory, InventoryType, GoodsReceiptNote, CustomerPdfDocument } from '../types';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { exportInventoryToExcel } from '../utils/exportUtils';
 import { formatDateVN } from '../utils/dateUtils';
 import { GoodsReceiptModal } from './GoodsReceiptModal';
 import { GoodsReceiptPrintModal } from './GoodsReceiptPrintModal';
+import { InvoicePdfManager } from './InvoicePdfManager';
 
 export const InventoryView: React.FC = () => {
   const { 
@@ -35,6 +38,7 @@ export const InventoryView: React.FC = () => {
     inventoryTransactions, 
     recordInventoryTransaction,
     goodsReceipts,
+    updateGoodsReceiptPdfs,
     deleteGoodsReceipt,
     deleteInventoryItem,
     checkInventoryItemUsage,
@@ -48,6 +52,7 @@ export const InventoryView: React.FC = () => {
   const canExport = hasPermission('inventory_export');
   const canExcel = hasPermission('inventory_excel_export');
   const canManageItem = hasPermission('catalog_item_manage');
+  const canViewPdf = hasPermission('customer_pdf_view');
 
   // Active tab: 'stock' (Tồn kho) | 'receipts' (Phiếu nhập kho) | 'history' (Lịch sử giao dịch)
   const [activeTab, setActiveTab] = useState<'stock' | 'receipts' | 'history'>('stock');
@@ -71,6 +76,40 @@ export const InventoryView: React.FC = () => {
   const [selectedReceiptForPrint, setSelectedReceiptForPrint] = useState<GoodsReceiptNote | null>(null);
 
   const [deletingReceipt, setDeletingReceipt] = useState<GoodsReceiptNote | null>(null);
+
+  // --- QUẢN LÝ FILE PDF HÓA ĐƠN CỦA PHIẾU NHẬP KHO ĐÃ LƯU ---
+  const [managingPdfReceiptId, setManagingPdfReceiptId] = useState<string | null>(null);
+  const [draftReceiptPdfs, setDraftReceiptPdfs] = useState<CustomerPdfDocument[]>([]);
+  const [receiptPdfUploading, setReceiptPdfUploading] = useState(false);
+  const [isSavingReceiptPdfs, setIsSavingReceiptPdfs] = useState(false);
+  const [receiptPdfError, setReceiptPdfError] = useState('');
+
+  const managingPdfReceipt = useMemo(
+    () => goodsReceipts.find(r => r.id === managingPdfReceiptId) || null,
+    [goodsReceipts, managingPdfReceiptId]
+  );
+
+  const handleOpenReceiptPdfModal = (rc: GoodsReceiptNote) => {
+    if (!canViewPdf) return;
+    setManagingPdfReceiptId(rc.id);
+    setDraftReceiptPdfs(rc.pdfDocuments || []);
+    setReceiptPdfError('');
+  };
+
+  const handleSaveReceiptPdfs = async () => {
+    if (!managingPdfReceipt || !canImport || !canViewPdf) return;
+    try {
+      setIsSavingReceiptPdfs(true);
+      setReceiptPdfError('');
+      await updateGoodsReceiptPdfs(managingPdfReceipt.id, draftReceiptPdfs);
+      setManagingPdfReceiptId(null);
+      showToast(`Đã cập nhật ${draftReceiptPdfs.length} file PDF hóa đơn cho phiếu ${managingPdfReceipt.receiptCode}!`);
+    } catch (err: any) {
+      setReceiptPdfError(err?.message || 'Lỗi khi lưu danh sách hóa đơn PDF!');
+    } finally {
+      setIsSavingReceiptPdfs(false);
+    }
+  };
 
   // --- XÓA VẬT TƯ TỒN KHO ---
   const [deletingItemTarget, setDeletingItemTarget] = useState<{
@@ -116,7 +155,6 @@ export const InventoryView: React.FC = () => {
         rc.receiptCode.toLowerCase().includes(q) ||
         rc.supplierName.toLowerCase().includes(q) ||
         (rc.delivererName && rc.delivererName.toLowerCase().includes(q)) ||
-        (rc.invoiceNumber && rc.invoiceNumber.toLowerCase().includes(q)) ||
         (rc.warehouseName && rc.warehouseName.toLowerCase().includes(q)) ||
         rc.items.some(it => it.itemName.toLowerCase().includes(q) || it.itemCode.toLowerCase().includes(q))
       );
@@ -642,15 +680,27 @@ export const InventoryView: React.FC = () => {
 
                         {/* Mã phiếu */}
                         <td className="py-[3px] px-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPrintReceipt(rc)}
-                            className="font-mono font-bold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer flex items-center gap-1"
-                            title="Bấm để xem và in phiếu này"
-                          >
-                            <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>{rc.receiptCode}</span>
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPrintReceipt(rc)}
+                              className="font-mono font-bold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer flex items-center gap-1"
+                              title="Bấm để xem và in phiếu này"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              <span>{rc.receiptCode}</span>
+                            </button>
+                            {canViewPdf && rc.pdfDocuments && rc.pdfDocuments.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReceiptPdfModal(rc)}
+                                className="px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[8.5px] border border-indigo-200 cursor-pointer hover:bg-indigo-100 transition"
+                                title={`Đã lưu ${rc.pdfDocuments.length} tệp PDF hóa đơn — Bấm để xem/quản lý`}
+                              >
+                                {rc.pdfDocuments.length} PDF
+                              </button>
+                            )}
+                          </div>
                         </td>
 
                         {/* Ngày nhập */}
@@ -663,11 +713,6 @@ export const InventoryView: React.FC = () => {
                           <div className="font-bold text-slate-900 leading-tight text-[11px] truncate max-w-[180px]" title={rc.supplierName}>
                             {rc.supplierName}
                           </div>
-                          {rc.invoiceNumber && (
-                            <div className="text-[9px] text-slate-400 font-mono leading-none mt-0.5">
-                              HĐ: {rc.invoiceNumber}
-                            </div>
-                          )}
                         </td>
 
                         {/* Danh sách mặt hàng */}
@@ -706,6 +751,19 @@ export const InventoryView: React.FC = () => {
                         {/* Thao tác: In phiếu + Xóa */}
                         <td className="py-[3px] px-2 text-center whitespace-nowrap">
                           <div className="flex items-center justify-center gap-1">
+                            {/* Nút Quản lý / Xem file PDF hóa đơn */}
+                            {canViewPdf && (canImport || (rc.pdfDocuments && rc.pdfDocuments.length > 0)) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReceiptPdfModal(rc)}
+                                className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10.5px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                title={canImport ? 'Xem, thêm hoặc xóa file PDF hóa đơn của phiếu này' : 'Xem file PDF hóa đơn đính kèm'}
+                              >
+                                <FileText className="w-3 h-3" />
+                                <span>HĐ PDF</span>
+                              </button>
+                            )}
+
                             {/* Nút In phiếu */}
                             <button
                               type="button"
@@ -830,7 +888,6 @@ export const InventoryView: React.FC = () => {
                                     supplierName: t.supplierRef || 'Nhà Cung Cấp Thiết Bị Solar',
                                     delivererName: t.delivererName || 'Đại diện giao hàng',
                                     warehouseName: t.warehouseName || 'Kho chính 3TGE',
-                                    invoiceNumber: t.invoiceNumber || '',
                                     items: [
                                       {
                                         itemId: t.itemId,
@@ -888,6 +945,83 @@ export const InventoryView: React.FC = () => {
         onClose={() => setIsPrintModalOpen(false)}
         receipt={selectedReceiptForPrint}
       />
+
+      {/* ========================================================================= */}
+      {/* MODAL 2B: QUẢN LÝ FILE PDF HÓA ĐƠN CỦA PHIẾU NHẬP KHO                     */}
+      {/* ========================================================================= */}
+      {managingPdfReceipt && canViewPdf && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/65 backdrop-blur-xs"
+          onClick={() => { if (!isSavingReceiptPdfs) setManagingPdfReceiptId(null); }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-indigo-700 text-white px-4 py-3 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold flex items-center gap-2 truncate">
+                  <FileText className="w-4 h-4 text-indigo-200 shrink-0" />
+                  <span>Hóa Đơn PDF — Phiếu {managingPdfReceipt.receiptCode}</span>
+                </h3>
+                <p className="text-[11px] text-indigo-100 truncate mt-0.5">
+                  NCC: {managingPdfReceipt.supplierName} &bull; Ngày nhập: {formatDateVN(managingPdfReceipt.date)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingReceiptPdfs}
+                onClick={() => setManagingPdfReceiptId(null)}
+                className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 transition"
+                title="Đóng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              {receiptPdfError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{receiptPdfError}</span>
+                </div>
+              )}
+
+              <InvoicePdfManager
+                ownerId={managingPdfReceipt.id}
+                documents={draftReceiptPdfs}
+                onChange={setDraftReceiptPdfs}
+                readOnly={!canImport}
+                disabled={isSavingReceiptPdfs}
+                onError={setReceiptPdfError}
+                onUploadingChange={setReceiptPdfUploading}
+              />
+            </div>
+
+            <div className="bg-slate-50 px-4 py-2.5 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingReceiptPdfs}
+                onClick={() => setManagingPdfReceiptId(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs transition cursor-pointer"
+              >
+                {canImport ? 'Hủy Bỏ' : 'Đóng'}
+              </button>
+              {canImport && (
+                <button
+                  type="button"
+                  disabled={isSavingReceiptPdfs || receiptPdfUploading}
+                  onClick={handleSaveReceiptPdfs}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isSavingReceiptPdfs ? 'Đang lưu...' : 'Lưu Thay Đổi'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* MODAL 3: XÁC NHẬN XÓA PHIẾU NHẬP KHO */}

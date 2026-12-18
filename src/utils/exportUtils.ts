@@ -232,6 +232,7 @@ export function exportDocumentStatsToExcel(
     invoiceCount: number;
     suppliersListStr: string;
     customerCount: number;
+    receiptCount?: number;
     totalSizeLabel: string;
   }>,
   detailDocs: Array<{
@@ -252,6 +253,7 @@ export function exportDocumentStatsToExcel(
     'Số Hóa Đơn Mua Vào': m.invoiceCount,
     'Các Nhà Cung Cấp': m.suppliersListStr || 'Chưa ghi nhận',
     'Số Trạm / Công Trình': m.customerCount,
+    'Số Phiếu Nhập Kho': m.receiptCount ?? 0,
     'Tổng Dung Lượng File': m.totalSizeLabel
   }));
 
@@ -260,8 +262,8 @@ export function exportDocumentStatsToExcel(
     'Thư Mục Tháng': d.monthLabel,
     'Tên File Hóa Đơn (.PDF)': d.fileName,
     'Nhà Cung Cấp Xuất HĐ': d.supplierName,
-    'Mã Khách Hàng': d.customerCode,
-    'Tên Khách Hàng / Công Trình': d.customerName,
+    'Mã KH / Phiếu NK': d.customerCode,
+    'Khách Hàng / Nguồn Nhập': d.customerName,
     'Số Điện Thoại': d.phoneNumber,
     'Địa Chỉ Lắp Đặt': d.address,
     'Dung Lượng File': d.fileSize,
