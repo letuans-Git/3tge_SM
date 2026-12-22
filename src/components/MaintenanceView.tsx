@@ -1459,7 +1459,7 @@ export const MaintenanceView: React.FC = () => {
                             {canPrintPdf && (
                               <button
                                 onClick={() => setPrintingRecord(r)}
-                                title="Xem trước & In phiếu A4 (2 phiếu/tờ, font Times New Roman)"
+                                title="Xem trước & In phiếu A4 (2 phiếu/tờ, font Unicode Tahoma)"
                                 className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1 shadow-2xs transition active:scale-95 cursor-pointer"
                               >
                                 <Printer className="w-3.5 h-3.5 text-emerald-700" />

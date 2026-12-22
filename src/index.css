@@ -14,6 +14,14 @@ form textarea::placeholder {
   color: #64748b;
 }
 
+/* Toàn bộ phiếu nhập kho và các phiếu in khác của hệ thống dùng font Unicode Tahoma */
+#printable-receipt,
+#printable-receipt *,
+#print-a4-sheet,
+#print-a4-sheet * {
+  font-family: Tahoma, "DejaVu Sans", Geneva, Verdana, sans-serif !important;
+}
+
 /* Print CSS styling for standard A4 dual-ticket maintenance form */
 @page {
   size: A4 portrait;
@@ -33,7 +41,7 @@ form textarea::placeholder {
     padding: 0 !important;
     background: #ffffff !important;
     overflow: visible !important;
-    font-family: "Times New Roman", Times, Georgia, serif !important;
+    font-family: Tahoma, "DejaVu Sans", Geneva, Verdana, sans-serif !important;
   }
 
   /* Unclip all parent containers holding #print-a4-sheet */

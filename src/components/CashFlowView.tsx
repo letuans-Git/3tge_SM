@@ -24,6 +24,7 @@ import {
   isValidDMY,
   formatDMYInput
 } from '../utils/dateUtils';
+import { roundVoucherTotalDetail } from '../utils/currencyUtils';
 import { SolarLogo } from './SolarLogo';
 
 const THU_CATEGORIES: CashFlowCategory[] = [
@@ -117,10 +118,11 @@ export const CashFlowView: React.FC = () => {
     if (type === 'CHI' && !canPayment) return;
     if (!payerReceiver.trim() || amount <= 0) return;
 
+    const roundedAmount = roundVoucherTotalDetail(Number(amount)).roundedAmount;
     await addCashTransaction({
       type,
       category,
-      amount: Number(amount),
+      amount: roundedAmount,
       paymentMethod,
       payerReceiver: payerReceiver.trim(),
       customerRefCode: customerRefCode.trim() || undefined,
@@ -475,12 +477,20 @@ export const CashFlowView: React.FC = () => {
                   <input
                     type="number"
                     min="1000"
-                    step="50000"
+                    step="1"
                     value={amount}
                     onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 font-bold text-black"
                     required
                   />
+                  {(() => {
+                    const detail = roundVoucherTotalDetail(Number(amount));
+                    return detail.adjustment > 0 ? (
+                      <div className="mt-1 text-[10.5px] font-semibold text-amber-700">
+                        Tự động làm tròn: {detail.roundedAmount.toLocaleString('vi-VN')} đ (+{detail.adjustment} đ)
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div>

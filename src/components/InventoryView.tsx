@@ -21,13 +21,19 @@ import {
   ShieldAlert,
   HelpCircle,
   Check,
-  AlertCircle
+  AlertCircle,
+  Clock,
+  Lock,
+  Pencil,
+  Wallet,
+  RotateCcw
 } from 'lucide-react';
-import { InventoryItem, InventoryTransaction, ItemCategory, InventoryType, GoodsReceiptNote, CustomerPdfDocument } from '../types';
+import { InventoryItem, InventoryTransaction, ItemCategory, InventoryType, GoodsReceiptNote, CustomerPdfDocument, isGoodsReceiptPaid } from '../types';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { exportInventoryToExcel } from '../utils/exportUtils';
 import { formatDateVN } from '../utils/dateUtils';
+import { roundVoucherTotal } from '../utils/currencyUtils';
 import { GoodsReceiptModal } from './GoodsReceiptModal';
 import { GoodsReceiptPrintModal } from './GoodsReceiptPrintModal';
 import { InvoicePdfManager } from './InvoicePdfManager';
@@ -38,6 +44,8 @@ export const InventoryView: React.FC = () => {
     inventoryTransactions, 
     recordInventoryTransaction,
     goodsReceipts,
+    markGoodsReceiptPaid,
+    cancelGoodsReceiptPayment,
     updateGoodsReceiptPdfs,
     deleteGoodsReceipt,
     deleteInventoryItem,
@@ -59,6 +67,7 @@ export const InventoryView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [receiptSearchQuery, setReceiptSearchQuery] = useState('');
+  const [receiptPaymentFilter, setReceiptPaymentFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>('ALL');
 
   // Toast Notification
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -71,11 +80,16 @@ export const InventoryView: React.FC = () => {
   // --- GOODS RECEIPT MODALS (MULTI-ITEM & PRINTING) ---
   const [isGoodsReceiptModalOpen, setIsGoodsReceiptModalOpen] = useState(false);
   const [preselectedItemForReceipt, setPreselectedItemForReceipt] = useState<InventoryItem | null>(null);
+  const [editingReceipt, setEditingReceipt] = useState<GoodsReceiptNote | null>(null);
 
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [selectedReceiptForPrint, setSelectedReceiptForPrint] = useState<GoodsReceiptNote | null>(null);
 
   const [deletingReceipt, setDeletingReceipt] = useState<GoodsReceiptNote | null>(null);
+  const [payingReceipt, setPayingReceipt] = useState<GoodsReceiptNote | null>(null);
+  const [isPayingReceipt, setIsPayingReceipt] = useState(false);
+  const [unpayingReceipt, setUnpayingReceipt] = useState<GoodsReceiptNote | null>(null);
+  const [isUnpayingReceipt, setIsUnpayingReceipt] = useState(false);
 
   // --- QUẢN LÝ FILE PDF HÓA ĐƠN CỦA PHIẾU NHẬP KHO ĐÃ LƯU ---
   const [managingPdfReceiptId, setManagingPdfReceiptId] = useState<string | null>(null);
@@ -149,6 +163,9 @@ export const InventoryView: React.FC = () => {
   // Filter goods receipts in receipts tab
   const filteredReceipts = useMemo(() => {
     return goodsReceipts.filter(rc => {
+      const paid = isGoodsReceiptPaid(rc);
+      if (receiptPaymentFilter === 'PAID' && !paid) return false;
+      if (receiptPaymentFilter === 'UNPAID' && paid) return false;
       if (!receiptSearchQuery.trim()) return true;
       const q = receiptSearchQuery.toLowerCase().trim();
       return (
@@ -159,13 +176,51 @@ export const InventoryView: React.FC = () => {
         rc.items.some(it => it.itemName.toLowerCase().includes(q) || it.itemCode.toLowerCase().includes(q))
       );
     });
-  }, [goodsReceipts, receiptSearchQuery]);
+  }, [goodsReceipts, receiptSearchQuery, receiptPaymentFilter]);
 
-  // Open multi-item Goods Receipt modal
+  const unpaidReceiptsCount = useMemo(
+    () => goodsReceipts.filter(rc => !isGoodsReceiptPaid(rc)).length,
+    [goodsReceipts]
+  );
+
+  // Open multi-item Goods Receipt modal (create mode)
   const handleOpenGoodsReceipt = (item?: InventoryItem) => {
     if (!canImport) return;
+    setEditingReceipt(null);
     setPreselectedItemForReceipt(item || null);
     setIsGoodsReceiptModalOpen(true);
+  };
+
+  // Open Goods Receipt modal in Edit mode (strictly blocked for paid receipts)
+  const handleOpenEditReceipt = (receipt: GoodsReceiptNote) => {
+    if (!canImport) return;
+    if (isGoodsReceiptPaid(receipt) || receipt.stockApplied === true) {
+      showToast('Phiếu nhập kho đã thanh toán nên không thể chỉnh sửa!', 'error');
+      return;
+    }
+    setPreselectedItemForReceipt(null);
+    setEditingReceipt(receipt);
+    setIsGoodsReceiptModalOpen(true);
+  };
+
+  // Execute mark receipt as paid (applies stock & locks editing)
+  const handleConfirmPayReceipt = async () => {
+    if (!canImport || !payingReceipt || isPayingReceipt) return;
+    setIsPayingReceipt(true);
+    try {
+      const res = await markGoodsReceiptPaid(payingReceipt.id);
+      if (res.success) {
+        showToast(
+          `Đã thanh toán phiếu [${payingReceipt.receiptCode}]! Số lượng nhập đã được cộng vào tồn kho và phiếu đã khóa chỉnh sửa.`,
+          'success'
+        );
+        setPayingReceipt(null);
+      } else {
+        showToast(res.error || 'Lỗi khi xác nhận thanh toán phiếu nhập kho', 'error');
+      }
+    } finally {
+      setIsPayingReceipt(false);
+    }
   };
 
   // Open Print Modal for a specific receipt
@@ -174,19 +229,73 @@ export const InventoryView: React.FC = () => {
     setIsPrintModalOpen(true);
   };
 
+  // Callback when a receipt is created or updated
+  const handleReceiptSaved = (receipt: GoodsReceiptNote, isEdit: boolean) => {
+    const paid = isGoodsReceiptPaid(receipt);
+    if (isEdit) {
+      showToast(
+        paid
+          ? `Đã cập nhật và xác nhận thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho & khóa sửa).`
+          : `Đã cập nhật phiếu nhập kho [${receipt.receiptCode}] (chưa thanh toán - chưa cộng tồn kho).`,
+        'success'
+      );
+    } else {
+      showToast(
+        paid
+          ? `Đã lập & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho & khóa sửa).`
+          : `Đã lưu phiếu [${receipt.receiptCode}] ở trạng thái Chưa thanh toán (chưa cộng tồn kho, vẫn sửa được).`,
+        'success'
+      );
+    }
+  };
+
   // Callback when a receipt is saved and user chose to print immediately
   const handleReceiptSavedAndPrint = (receipt: GoodsReceiptNote) => {
-    showToast(`Đã lưu thành công phiếu nhập kho [${receipt.receiptCode}]!`, 'success');
+    const paid = isGoodsReceiptPaid(receipt);
+    showToast(
+      paid
+        ? `Đã lưu & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho)!`
+        : `Đã lưu phiếu [${receipt.receiptCode}] (chưa thanh toán - chưa cộng tồn kho)!`,
+      'success'
+    );
     setSelectedReceiptForPrint(receipt);
     setIsPrintModalOpen(true);
   };
 
-  // Execute delete goods receipt
+  // Execute cancel receipt payment (reverts stock & unlocks edit/delete)
+  const handleConfirmUnpayReceipt = async () => {
+    if (!canImport || !unpayingReceipt || isUnpayingReceipt) return;
+    setIsUnpayingReceipt(true);
+    try {
+      const res = await cancelGoodsReceiptPayment(unpayingReceipt.id);
+      if (res.success) {
+        showToast(
+          `Đã hủy thanh toán phiếu [${unpayingReceipt.receiptCode}]! Tồn kho đã được trừ lại, phiếu đã mở khóa sửa/xóa.`,
+          'success'
+        );
+        setUnpayingReceipt(null);
+      } else {
+        showToast(res.error || 'Lỗi khi hủy thanh toán phiếu nhập kho', 'error');
+      }
+    } finally {
+      setIsUnpayingReceipt(false);
+    }
+  };
+
+  // Execute delete goods receipt (strictly blocked for paid receipts)
   const handleConfirmDeleteReceipt = async () => {
     if (!canImport || !deletingReceipt) return;
+    if (isGoodsReceiptPaid(deletingReceipt) || deletingReceipt.stockApplied === true) {
+      showToast('Phiếu nhập kho đã thanh toán nên không thể xóa! Vui lòng hủy thanh toán trước.', 'error');
+      setDeletingReceipt(null);
+      return;
+    }
     const res = await deleteGoodsReceipt(deletingReceipt.id);
     if (res.success) {
-      showToast(`Đã xóa phiếu nhập kho [${deletingReceipt.receiptCode}] và hoàn lại số lượng tồn kho.`, 'success');
+      showToast(
+        `Đã xóa phiếu chưa thanh toán [${deletingReceipt.receiptCode}] (không ảnh hưởng tồn kho).`,
+        'success'
+      );
     } else {
       showToast(res.error || 'Lỗi khi xóa phiếu nhập kho', 'error');
     }
@@ -268,7 +377,7 @@ export const InventoryView: React.FC = () => {
       itemName: item.name,
       quantity: Number(transQuantity),
       unitPrice: Number(transPrice) || item.unitPrice,
-      totalAmount: (Number(transPrice) || item.unitPrice) * Number(transQuantity),
+      totalAmount: roundVoucherTotal((Number(transPrice) || item.unitPrice) * Number(transQuantity)),
       customerRef: transRef,
       notes: transNotes,
       createdBy: currentUser?.fullName || 'Thủ kho 3TGE',
@@ -607,29 +716,46 @@ export const InventoryView: React.FC = () => {
       {activeTab === 'receipts' && (
         <div className="space-y-3">
           {/* Top toolbar */}
-          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Tìm mã phiếu PN, tên nhà cung cấp, vật tư..."
-                value={receiptSearchQuery}
-                onChange={(e) => setReceiptSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-emerald-500"
-              />
-              {receiptSearchQuery && (
-                <button
-                  onClick={() => setReceiptSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Tìm mã phiếu PN, tên nhà cung cấp, vật tư..."
+                  value={receiptSearchQuery}
+                  onChange={(e) => setReceiptSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-emerald-500"
+                />
+                {receiptSearchQuery && (
+                  <button
+                    onClick={() => setReceiptSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={receiptPaymentFilter}
+                onChange={(e) => setReceiptPaymentFilter(e.target.value as 'ALL' | 'UNPAID' | 'PAID')}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-700 focus:outline-emerald-500"
+              >
+                <option value="ALL">Tất cả trạng thái ({goodsReceipts.length})</option>
+                <option value="UNPAID">Chưa thanh toán ({unpaidReceiptsCount})</option>
+                <option value="PAID">Đã thanh toán ({goodsReceipts.length - unpaidReceiptsCount})</option>
+              </select>
             </div>
 
-            <div className="flex items-center gap-2 self-end sm:self-auto">
+            <div className="flex items-center gap-2.5 self-end lg:self-auto">
               <span className="text-xs text-slate-500 font-semibold hidden md:inline">
                 Tổng cộng: <strong className="text-emerald-800">{totalReceiptsAmount.toLocaleString('vi-VN')} VNĐ</strong> ({filteredReceipts.length} phiếu)
+                {unpaidReceiptsCount > 0 && (
+                  <span className="ml-1.5 text-amber-700 font-bold">
+                    &bull; {unpaidReceiptsCount} chưa thanh toán
+                  </span>
+                )}
               </span>
 
               {canImport && (
@@ -654,142 +780,239 @@ export const InventoryView: React.FC = () => {
                     <th className="py-2 px-2 w-8 text-center">STT</th>
                     <th className="py-2 px-2 w-24">Mã Phiếu</th>
                     <th className="py-2 px-2 w-24">Ngày Nhập</th>
-                    <th className="py-2 px-2 min-w-[160px]">Nhà Cung Cấp</th>
-                    <th className="py-2 px-2 min-w-[260px]">Chi Tiết Mặt Hàng Trong Phiếu</th>
-                    <th className="py-2 px-2 text-center w-20">Tổng SL</th>
+                    <th className="py-2 px-2 min-w-[150px]">Nhà Cung Cấp</th>
+                    <th className="py-2 px-2 min-w-[230px]">Chi Tiết Mặt Hàng Trong Phiếu</th>
+                    <th className="py-2 px-2 text-center w-16">Tổng SL</th>
                     <th className="py-2 px-2 text-right w-28">Tổng Tiền Phiếu</th>
+                    <th className="py-2 px-2 text-center w-32">Trạng Thái</th>
                     <th className="py-2 px-2 w-24">Người Lập</th>
-                    <th className="py-2 px-2 text-center w-28">Thao Tác</th>
+                    <th className="py-2 px-2 text-center w-52">Thao Tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
                   {filteredReceipts.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-12 text-center text-slate-400">
+                      <td colSpan={10} className="py-12 text-center text-slate-400">
                         <Receipt className="w-9 h-9 mx-auto text-slate-300 mb-2 stroke-1" />
-                        <p className="font-semibold text-slate-600 text-xs">Chưa có phiếu nhập kho nào</p>
-                        <p className="text-[11px] text-slate-400 mt-1">Bấm "Lập Phiếu Nhập Kho Mới" để tạo phiếu nhập nhiều mặt hàng và in phiếu</p>
+                        <p className="font-semibold text-slate-600 text-xs">
+                          {goodsReceipts.length === 0 ? 'Chưa có phiếu nhập kho nào' : 'Không tìm thấy phiếu nhập kho phù hợp'}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          {goodsReceipts.length === 0
+                            ? 'Bấm "Lập Phiếu Nhập Kho Mới" để tạo phiếu nhập nhiều mặt hàng và in phiếu'
+                            : 'Thử thay đổi từ khóa tìm kiếm hoặc bộ lọc trạng thái thanh toán'}
+                        </p>
                       </td>
                     </tr>
                   ) : (
-                    filteredReceipts.map((rc, idx) => (
-                      <tr key={rc.id} className="hover:bg-slate-50/80 transition border-b border-slate-100">
-                        <td className="py-[3px] px-2 text-center text-slate-400 font-medium text-[10px]">
-                          {idx + 1}
-                        </td>
+                    filteredReceipts.map((rc, idx) => {
+                      const paid = isGoodsReceiptPaid(rc);
+                      return (
+                        <tr key={rc.id} className="hover:bg-slate-50/80 transition border-b border-slate-100">
+                          <td className="py-[3px] px-2 text-center text-slate-400 font-medium text-[10px]">
+                            {idx + 1}
+                          </td>
 
-                        {/* Mã phiếu */}
-                        <td className="py-[3px] px-2 whitespace-nowrap">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPrintReceipt(rc)}
-                              className="font-mono font-bold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer flex items-center gap-1"
-                              title="Bấm để xem và in phiếu này"
-                            >
-                              <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>{rc.receiptCode}</span>
-                            </button>
-                            {canViewPdf && rc.pdfDocuments && rc.pdfDocuments.length > 0 && (
+                          {/* Mã phiếu */}
+                          <td className="py-[3px] px-2 whitespace-nowrap">
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => handleOpenReceiptPdfModal(rc)}
-                                className="px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[8.5px] border border-indigo-200 cursor-pointer hover:bg-indigo-100 transition"
-                                title={`Đã lưu ${rc.pdfDocuments.length} tệp PDF hóa đơn — Bấm để xem/quản lý`}
+                                onClick={() => handleOpenPrintReceipt(rc)}
+                                className="font-mono font-bold text-emerald-700 hover:text-emerald-900 hover:underline cursor-pointer flex items-center gap-1"
+                                title="Bấm để xem và in phiếu này"
                               >
-                                {rc.pdfDocuments.length} PDF
+                                <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>{rc.receiptCode}</span>
                               </button>
-                            )}
-                          </div>
-                        </td>
+                              {canViewPdf && rc.pdfDocuments && rc.pdfDocuments.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReceiptPdfModal(rc)}
+                                  className="px-1 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold text-[8.5px] border border-indigo-200 cursor-pointer hover:bg-indigo-100 transition"
+                                  title={`Đã lưu ${rc.pdfDocuments.length} tệp PDF hóa đơn — Bấm để xem/quản lý`}
+                                >
+                                  {rc.pdfDocuments.length} PDF
+                                </button>
+                              )}
+                            </div>
+                          </td>
 
-                        {/* Ngày nhập */}
-                        <td className="py-[3px] px-2 whitespace-nowrap font-medium text-slate-800 text-[10.5px]">
-                          {formatDateVN(rc.date)}
-                        </td>
+                          {/* Ngày nhập */}
+                          <td className="py-[3px] px-2 whitespace-nowrap font-medium text-slate-800 text-[10.5px]">
+                            {formatDateVN(rc.date)}
+                          </td>
 
-                        {/* Nhà cung cấp */}
-                        <td className="py-[3px] px-2">
-                          <div className="font-bold text-slate-900 leading-tight text-[11px] truncate max-w-[180px]" title={rc.supplierName}>
-                            {rc.supplierName}
-                          </div>
-                        </td>
+                          {/* Nhà cung cấp */}
+                          <td className="py-[3px] px-2">
+                            <div className="font-bold text-slate-900 leading-tight text-[11px] truncate max-w-[170px]" title={rc.supplierName}>
+                              {rc.supplierName}
+                            </div>
+                          </td>
 
-                        {/* Danh sách mặt hàng */}
-                        <td className="py-[3px] px-2">
-                          <div className="flex flex-wrap gap-1 leading-tight max-w-md">
-                            {rc.items.map((it, itIdx) => (
-                              <span 
-                                key={it.itemId || itIdx}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[9.5px] font-medium"
-                                title={`Đơn giá: ${it.unitPrice.toLocaleString('vi-VN')} đ | Thành tiền: ${it.totalAmount.toLocaleString('vi-VN')} đ`}
+                          {/* Danh sách mặt hàng */}
+                          <td className="py-[3px] px-2">
+                            <div className="flex flex-wrap gap-1 leading-tight max-w-md">
+                              {rc.items.map((it, itIdx) => (
+                                <span 
+                                  key={it.itemId || itIdx}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[9.5px] font-medium"
+                                  title={`Đơn giá: ${it.unitPrice.toLocaleString('vi-VN')} đ | Thành tiền: ${it.totalAmount.toLocaleString('vi-VN')} đ`}
+                                >
+                                  <strong className="font-mono text-emerald-800 font-bold">{it.actualQuantity}x</strong>
+                                  <span className="truncate max-w-[140px]">{it.itemName}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+
+                          {/* Tổng SL */}
+                          <td className="py-[3px] px-2 text-center whitespace-nowrap">
+                            <span
+                              className={`font-mono font-black text-[11px] px-1.5 py-0.2 rounded border ${
+                                paid
+                                  ? 'text-slate-900 bg-slate-50 border-slate-200'
+                                  : 'text-amber-800 bg-amber-50 border-amber-200'
+                              }`}
+                              title={paid ? 'Đã cộng vào tồn kho' : 'Chưa thanh toán nên chưa tính vào tồn kho'}
+                            >
+                              {rc.totalQuantity}
+                            </span>
+                          </td>
+
+                          {/* Tổng tiền phiếu */}
+                          <td className="py-[3px] px-2 text-right font-mono font-black text-emerald-800 text-[11px] whitespace-nowrap">
+                            {rc.totalAmount.toLocaleString('vi-VN')} đ
+                          </td>
+
+                          {/* Trạng thái thanh toán */}
+                          <td className="py-[3px] px-2 text-center whitespace-nowrap">
+                            {paid ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[10px]"
+                                title={rc.paidAt ? `Đã thanh toán${rc.paidBy ? ` bởi ${rc.paidBy}` : ''} • Đã cộng tồn kho & khóa sửa` : 'Đã thanh toán • Đã cộng tồn kho & khóa sửa'}
                               >
-                                <strong className="font-mono text-emerald-800 font-bold">{it.actualQuantity}x</strong>
-                                <span className="truncate max-w-[150px]">{it.itemName}</span>
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                <span>Đã thanh toán</span>
                               </span>
-                            ))}
-                          </div>
-                        </td>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]"
+                                title="Chưa thanh toán: số lượng nhập chưa tính vào tồn kho và vẫn cho phép sửa phiếu"
+                              >
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>Chưa thanh toán</span>
+                              </span>
+                            )}
+                          </td>
 
-                        {/* Tổng SL */}
-                        <td className="py-[3px] px-2 text-center whitespace-nowrap">
-                          <span className="font-mono font-black text-slate-900 text-[11px] px-1.5 py-0.2 rounded bg-slate-50 border border-slate-200">
-                            {rc.totalQuantity}
-                          </span>
-                        </td>
+                          {/* Người lập */}
+                          <td className="py-[3px] px-2 text-slate-600 text-[10.5px] truncate max-w-[105px]" title={rc.createdBy}>
+                            {rc.createdBy}
+                          </td>
 
-                        {/* Tổng tiền phiếu */}
-                        <td className="py-[3px] px-2 text-right font-mono font-black text-emerald-800 text-[11px] whitespace-nowrap">
-                          {rc.totalAmount.toLocaleString('vi-VN')} đ
-                        </td>
+                          {/* Thao tác: Thanh toán/Hủy TT + Sửa + HĐ PDF + In phiếu + Xóa */}
+                          <td className="py-[3px] px-2 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
+                              {/* Nút Thanh toán / Hủy thanh toán */}
+                              {canImport && (
+                                paid ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setUnpayingReceipt(rc)}
+                                    className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                    title="Hủy thanh toán phiếu này (trừ lại tồn kho và mở khóa để sửa hoặc xóa)"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Hủy TT</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPayingReceipt(rc)}
+                                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                    title="Xác nhận đã thanh toán phiếu này (cộng tồn kho và khóa không cho sửa/xóa)"
+                                  >
+                                    <Wallet className="w-3 h-3" />
+                                    <span>Thanh toán</span>
+                                  </button>
+                                )
+                              )}
 
-                        {/* Người lập */}
-                        <td className="py-[3px] px-2 text-slate-600 text-[10.5px] truncate max-w-[110px]" title={rc.createdBy}>
-                          {rc.createdBy}
-                        </td>
+                              {/* Nút Sửa phiếu (khóa khi đã thanh toán) */}
+                              {canImport && (
+                                paid ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="p-1 rounded text-slate-300 bg-slate-50 border border-slate-200 cursor-not-allowed"
+                                    title="Phiếu đã thanh toán nên không thể chỉnh sửa. Hãy hủy thanh toán trước nếu cần sửa."
+                                  >
+                                    <Lock className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditReceipt(rc)}
+                                    className="p-1 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 border border-blue-200 transition cursor-pointer"
+                                    title="Sửa phiếu nhập kho này (chỉ sửa được khi chưa thanh toán)"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
 
-                        {/* Thao tác: In phiếu + Xóa */}
-                        <td className="py-[3px] px-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
-                            {/* Nút Quản lý / Xem file PDF hóa đơn */}
-                            {canViewPdf && (canImport || (rc.pdfDocuments && rc.pdfDocuments.length > 0)) && (
+                              {/* Nút Quản lý / Xem file PDF hóa đơn */}
+                              {canViewPdf && (canImport || (rc.pdfDocuments && rc.pdfDocuments.length > 0)) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReceiptPdfModal(rc)}
+                                  className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                  title={canImport ? 'Xem, thêm hoặc xóa file PDF hóa đơn của phiếu này' : 'Xem file PDF hóa đơn đính kèm'}
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>HĐ PDF</span>
+                                </button>
+                              )}
+
+                              {/* Nút In phiếu */}
                               <button
                                 type="button"
-                                onClick={() => handleOpenReceiptPdfModal(rc)}
-                                className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10.5px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
-                                title={canImport ? 'Xem, thêm hoặc xóa file PDF hóa đơn của phiếu này' : 'Xem file PDF hóa đơn đính kèm'}
+                                onClick={() => handleOpenPrintReceipt(rc)}
+                                className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                title="In phiếu nhập kho theo mẫu chuẩn Bộ Tài chính"
                               >
-                                <FileText className="w-3 h-3" />
-                                <span>HĐ PDF</span>
+                                <Printer className="w-3 h-3" />
+                                <span>In</span>
                               </button>
-                            )}
 
-                            {/* Nút In phiếu */}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPrintReceipt(rc)}
-                              className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 font-bold text-[10.5px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
-                              title="In phiếu nhập kho theo mẫu chuẩn Bộ Tài chính"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>In Phiếu</span>
-                            </button>
-
-                            {/* Nút Xóa phiếu */}
-                            {canImport && (
-                              <button
-                                type="button"
-                                onClick={() => { if (canImport) setDeletingReceipt(rc); }}
-                                className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
-                                title="Xóa phiếu nhập kho này (hệ thống sẽ tự động trừ lại số lượng tồn kho)"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                              {/* Nút Xóa phiếu (khóa khi đã thanh toán) */}
+                              {canImport && (
+                                paid ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="p-1 rounded text-slate-300 bg-slate-50 border border-slate-200 cursor-not-allowed"
+                                    title="Phiếu đã thanh toán nên không thể xóa. Hãy hủy thanh toán trước nếu cần xóa."
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => { if (canImport) setDeletingReceipt(rc); }}
+                                    className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Xóa phiếu chưa thanh toán này (không ảnh hưởng số lượng tồn kho)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -932,9 +1155,14 @@ export const InventoryView: React.FC = () => {
       {/* ========================================================================= */}
       <GoodsReceiptModal
         isOpen={isGoodsReceiptModalOpen && canImport}
-        onClose={() => setIsGoodsReceiptModalOpen(false)}
+        onClose={() => {
+          setIsGoodsReceiptModalOpen(false);
+          setEditingReceipt(null);
+        }}
+        onSaved={handleReceiptSaved}
         onSavedAndPrint={handleReceiptSavedAndPrint}
         preselectedItem={preselectedItemForReceipt}
+        editingReceipt={editingReceipt}
       />
 
       {/* ========================================================================= */}
@@ -1024,6 +1252,152 @@ export const InventoryView: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
+      {/* MODAL 2C: XÁC NHẬN ĐÃ THANH TOÁN PHIẾU NHẬP KHO */}
+      {/* ========================================================================= */}
+      {payingReceipt && canImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => { if (!isPayingReceipt) setPayingReceipt(null); }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Xác Nhận Đã Thanh Toán</h3>
+                <p className="text-slate-500 mt-0.5">
+                  Phiếu sẽ được cộng vào tồn kho ngay và <strong>khóa sửa/xóa</strong> sau khi xác nhận.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mã phiếu:</span>
+                <span className="font-mono font-bold text-emerald-700">{payingReceipt.receiptCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Nhà cung cấp:</span>
+                <span className="font-semibold text-slate-800">{payingReceipt.supplierName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng số lượng cộng kho:</span>
+                <span className="font-bold text-slate-900">{payingReceipt.items.length} mặt hàng ({payingReceipt.totalQuantity} sp)</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng tiền phiếu:</span>
+                <span className="font-mono font-bold text-emerald-800">{payingReceipt.totalAmount.toLocaleString('vi-VN')} đ</span>
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                Lưu ý: Sau khi xác nhận <strong>Đã thanh toán</strong>, phiếu sẽ không thể sửa hoặc xóa. Nếu cần thay đổi, bạn có thể bấm <strong>Hủy TT</strong> để mở khóa.
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isPayingReceipt}
+                onClick={() => setPayingReceipt(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={isPayingReceipt}
+                onClick={handleConfirmPayReceipt}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isPayingReceipt ? 'Đang xử lý...' : 'Xác Nhận Đã Thanh Toán'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 2D: XÁC NHẬN HỦY THANH TOÁN PHIẾU NHẬP KHO */}
+      {/* ========================================================================= */}
+      {unpayingReceipt && canImport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => { if (!isUnpayingReceipt) setUnpayingReceipt(null); }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Xác Nhận Hủy Thanh Toán</h3>
+                <p className="text-slate-500 mt-0.5">
+                  Phiếu sẽ quay về <strong>Chưa thanh toán</strong> và trừ lại số lượng tồn kho đã cộng.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mã phiếu:</span>
+                <span className="font-mono font-bold text-rose-700">{unpayingReceipt.receiptCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Nhà cung cấp:</span>
+                <span className="font-semibold text-slate-800">{unpayingReceipt.supplierName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng số lượng trừ kho:</span>
+                <span className="font-bold text-slate-900">{unpayingReceipt.items.length} mặt hàng ({unpayingReceipt.totalQuantity} sp)</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng tiền phiếu:</span>
+                <span className="font-mono font-bold text-emerald-800">{unpayingReceipt.totalAmount.toLocaleString('vi-VN')} đ</span>
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                Sau khi hủy thanh toán, lịch sử nhập kho tương ứng sẽ được gỡ bỏ và phiếu sẽ <strong>cho phép sửa hoặc xóa</strong>. Nếu hàng trong kho đã xuất bớt không đủ số lượng để hoàn lại, hệ thống sẽ từ chối hủy thanh toán.
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isUnpayingReceipt}
+                onClick={() => setUnpayingReceipt(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={isUnpayingReceipt}
+                onClick={handleConfirmUnpayReceipt}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{isUnpayingReceipt ? 'Đang xử lý...' : 'Xác Nhận Hủy Thanh Toán'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
       {/* MODAL 3: XÁC NHẬN XÓA PHIẾU NHẬP KHO */}
       {/* ========================================================================= */}
       {deletingReceipt && canImport && (
@@ -1036,7 +1410,7 @@ export const InventoryView: React.FC = () => {
               <div>
                 <h3 className="text-base font-bold text-slate-900">Xác Nhận Xóa Phiếu Nhập Kho</h3>
                 <p className="text-slate-500 mt-0.5">
-                  Thao tác này sẽ tự động trừ lại số lượng tồn kho tương ứng đã nhập!
+                  Phiếu này chưa thanh toán (chưa cộng tồn kho) nên xóa sẽ không ảnh hưởng đến số lượng tồn kho.
                 </p>
               </div>
             </div>
@@ -1045,6 +1419,12 @@ export const InventoryView: React.FC = () => {
               <div className="flex justify-between">
                 <span className="text-slate-500">Mã phiếu:</span>
                 <span className="font-mono font-bold text-rose-700">{deletingReceipt.receiptCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Trạng thái:</span>
+                <span className={`font-bold ${isGoodsReceiptPaid(deletingReceipt) ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {isGoodsReceiptPaid(deletingReceipt) ? 'Đã thanh toán' : 'Chưa thanh toán'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Nhà cung cấp:</span>

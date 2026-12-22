@@ -139,13 +139,14 @@ export function exportMaintenancePDF(record: MaintenanceRecord) {
   const doc = new jsPDF();
   
   // Header
-  doc.setFontSize(18);
+  doc.setFontSize(16);
   doc.setTextColor(16, 120, 70); // Green
-  doc.text('CONG TY TNHH NANG LUONG XANH 3TGE', 14, 20);
+  doc.text('CONG TY TNHH NANG LUONG XANH 3TGE', 14, 18);
   
-  doc.setFontSize(10);
+  doc.setFontSize(9.5);
   doc.setTextColor(100, 116, 139);
-  doc.text('NANG LUONG XANH - KIEN TAO TUONG LAI | Hotline: 0913.566.532', 14, 27);
+  doc.text('Dia chi: So 257 Mieu Hai Xa - P.Le Chan - TP. Hai Phong', 14, 23.5);
+  doc.text('Dien thoai: 0963.494.886 | MST: 0202357355', 14, 28);
   doc.line(14, 31, 196, 31);
 
   doc.setFontSize(15);

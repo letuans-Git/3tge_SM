@@ -14,7 +14,7 @@ export default defineConfig(() => {
         manifest: false, // Managed in public/manifest.webmanifest and public/manifest.json
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,webmanifest,json}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

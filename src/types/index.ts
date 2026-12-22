@@ -205,9 +205,20 @@ export interface GoodsReceiptNote {
   storekeeperName?: string; // Thủ kho
   chiefAccountantName?: string; // Kế toán trưởng / Giám đốc
   notes?: string;
+  isPaid?: boolean; // Trạng thái thanh toán (false: chưa TT - không cộng tồn kho, được sửa; true/undefined ở phiếu cũ: đã TT)
+  paidAt?: string; // Thời điểm xác nhận thanh toán (ISO)
+  paidBy?: string; // Người xác nhận thanh toán
+  stockApplied?: boolean; // Đánh dấu đã cộng tồn kho vào hệ thống
   createdBy: string;
   createdAt: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
+
+// Phiếu cũ (chưa có trường isPaid) đã được cộng tồn kho khi tạo trước đó nên mặc định xem là đã thanh toán
+export const isGoodsReceiptPaid = (
+  receipt?: Pick<GoodsReceiptNote, 'isPaid'> | null
+): boolean => receipt?.isPaid !== false;
 
 // Thu - Chi & Quỹ tiền mặt
 export type CashFlowType = 'THU' | 'CHI';

@@ -11,25 +11,33 @@ import {
   Info,
   AlertTriangle,
   ExternalLink,
-  Check
+  Check,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Pencil
 } from 'lucide-react';
 import {
   GoodsReceiptNote,
   GoodsReceiptItem,
   InventoryItem,
   ItemCategory,
-  CustomerPdfDocument
+  CustomerPdfDocument,
+  isGoodsReceiptPaid
 } from '../types';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { numberToWordsVN } from '../utils/numberToWordsVN';
+import { roundVoucherTotalDetail } from '../utils/currencyUtils';
 import { InvoicePdfManager } from './InvoicePdfManager';
 
 interface GoodsReceiptModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSaved?: (receipt: GoodsReceiptNote, isEdit: boolean) => void;
   onSavedAndPrint?: (receipt: GoodsReceiptNote) => void;
   preselectedItem?: InventoryItem | null;
+  editingReceipt?: GoodsReceiptNote | null;
 }
 
 interface FormReceiptItem {
@@ -83,8 +91,10 @@ const createCatalogRow = (item?: InventoryItem | null): FormReceiptItem => {
 export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
   isOpen,
   onClose,
+  onSaved,
   onSavedAndPrint,
-  preselectedItem
+  preselectedItem,
+  editingReceipt
 }) => {
   const {
     inventory,
@@ -92,8 +102,13 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     addInventoryItem,
     generateNextItemCode,
     generateNextReceiptCode,
-    recordGoodsReceipt
+    recordGoodsReceipt,
+    updateGoodsReceipt
   } = useData();
+  const isEditMode = Boolean(editingReceipt);
+  const isLockedPaid = Boolean(
+    editingReceipt && (isGoodsReceiptPaid(editingReceipt) || editingReceipt.stockApplied === true)
+  );
   const { currentUser, hasPermission } = useAuth();
   const canImport = hasPermission('inventory_import');
   const canViewPdf = hasPermission('customer_pdf_view');
@@ -137,6 +152,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
   const [storekeeperName, setStorekeeperName] = useState('');
   const [chiefAccountantName, setChiefAccountantName] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
+  const [isPaid, setIsPaid] = useState(false);
 
   // Multi-item rows list
   const [items, setItems] = useState<FormReceiptItem[]>([]);
@@ -172,6 +188,55 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
 
     if (!justOpened) return;
 
+    setErrorMessage('');
+    setIsQuickAddItemOpen(false);
+    setQuickAddTargetRowIndex(null);
+    setQuickItemError('');
+    shouldScrollToLastRowRef.current = false;
+
+    if (editingReceipt) {
+      setReceiptCode(editingReceipt.receiptCode);
+      setDate(editingReceipt.date || getTodayLocalISO());
+      const matchedSup =
+        (editingReceipt.supplierId && suppliers.find(s => s.id === editingReceipt.supplierId)) ||
+        suppliers.find(s => s.name.trim().toLowerCase() === (editingReceipt.supplierName || '').trim().toLowerCase()) ||
+        null;
+      setSelectedSupplierId(matchedSup ? matchedSup.id : (suppliers[0]?.id || ''));
+      setDelivererName(editingReceipt.delivererName || '');
+      setWarehouseName(editingReceipt.warehouseName || 'Kho chính 3TGE');
+      setWarehouseLocation(editingReceipt.warehouseLocation || '');
+      setDebitAccount(editingReceipt.debitAccount || '156');
+      setCreditAccount(editingReceipt.creditAccount || '331');
+      setPdfDocuments(editingReceipt.pdfDocuments || []);
+      setReason(editingReceipt.reason || '');
+      setVatRate(Number(editingReceipt.vatRate) || 0);
+      setStorekeeperName(editingReceipt.storekeeperName || '');
+      setChiefAccountantName(editingReceipt.chiefAccountantName || '');
+      setGeneralNotes(editingReceipt.notes || '');
+      setIsPaid(isGoodsReceiptPaid(editingReceipt));
+
+      const mappedRows: FormReceiptItem[] = (editingReceipt.items || []).map((it, idx) => {
+        const matchedInv =
+          inventoryById.get(it.itemId) ||
+          sortedInventory.find(inv => (inv.code || '').trim().toUpperCase() === (it.itemCode || '').trim().toUpperCase());
+        const actualQty = roundQty(Math.max(0, Number(it.actualQuantity) || 0));
+        const docQty = roundQty(Math.max(0, Number(it.docQuantity ?? it.actualQuantity) || 0));
+        const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+        return {
+          key: `edit_${idx}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: matchedInv?.id || '',
+          specification: it.specification || '',
+          docQuantity: docQty,
+          actualQuantity: actualQty,
+          unitPrice,
+          totalAmount: Math.round(actualQty * unitPrice),
+          notes: it.notes || ''
+        };
+      });
+      setItems(mappedRows.length > 0 ? mappedRows : [createCatalogRow(sortedInventory[0] || null)]);
+      return;
+    }
+
     setDate(getTodayLocalISO());
     setDelivererName('');
     setWarehouseName('Kho chính 3TGE');
@@ -183,20 +248,16 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     setStorekeeperName('');
     setChiefAccountantName('');
     setGeneralNotes('');
-    setErrorMessage('');
-    setIsQuickAddItemOpen(false);
-    setQuickAddTargetRowIndex(null);
-    setQuickItemError('');
-    shouldScrollToLastRowRef.current = false;
+    setIsPaid(false);
 
     const initialCatalogItem =
       (preselectedItem && inventoryById.get(preselectedItem.id)) || sortedInventory[0] || null;
     setItems([createCatalogRow(initialCatalogItem)]);
-  }, [isOpen, preselectedItem, inventoryById, sortedInventory]);
+  }, [isOpen, editingReceipt, preselectedItem, inventoryById, sortedInventory, suppliers]);
 
   // If the modal opened before Firestore finished loading inventory, auto-bind the single empty placeholder row once loaded
   useEffect(() => {
-    if (!isOpen || sortedInventory.length === 0) return;
+    if (!isOpen || isEditMode || sortedInventory.length === 0) return;
     setItems((prev) => {
       if (prev.length !== 1 || prev[0].itemId) return prev;
       const defaultItem =
@@ -212,7 +273,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         }
       ];
     });
-  }, [isOpen, sortedInventory, inventoryById, preselectedItem]);
+  }, [isOpen, isEditMode, sortedInventory, inventoryById, preselectedItem]);
 
   // Smoothly reveal newly appended row
   useEffect(() => {
@@ -230,12 +291,12 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     }
   }, [isOpen]);
 
-  // Keep auto-generated receipt code synced while modal is open
+  // Keep auto-generated receipt code synced while modal is open in CREATE mode
   useEffect(() => {
-    if (isOpen && !isSubmitting) {
+    if (isOpen && !isEditMode && !isSubmitting) {
       setReceiptCode(generateNextReceiptCode());
     }
-  }, [isOpen, isSubmitting, generateNextReceiptCode]);
+  }, [isOpen, isEditMode, isSubmitting, generateNextReceiptCode]);
 
   // Keep selectedSupplierId strictly matched to an existing supplier in catalog
   useEffect(() => {
@@ -243,10 +304,17 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
       setSelectedSupplierId('');
       return;
     }
-    setSelectedSupplierId(prev => (
-      suppliers.some(s => s.id === prev) ? prev : suppliers[0].id
-    ));
-  }, [isOpen, suppliers]);
+    setSelectedSupplierId(prev => {
+      if (suppliers.some(s => s.id === prev)) return prev;
+      if (editingReceipt) {
+        const match =
+          (editingReceipt.supplierId && suppliers.find(s => s.id === editingReceipt.supplierId)) ||
+          suppliers.find(s => s.name.trim().toLowerCase() === (editingReceipt.supplierName || '').trim().toLowerCase());
+        if (match) return match.id;
+      }
+      return suppliers[0].id;
+    });
+  }, [isOpen, suppliers, editingReceipt]);
 
   // Handle supplier change (only accepts suppliers existing in catalog)
   const handleSupplierSelect = (supId: string) => {
@@ -462,7 +530,13 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     [subtotalAmount, vatRate]
   );
 
-  const totalAmount = useMemo(() => subtotalAmount + vatAmount, [subtotalAmount, vatAmount]);
+  const totalDetail = useMemo(
+    () => roundVoucherTotalDetail(subtotalAmount + vatAmount),
+    [subtotalAmount, vatAmount]
+  );
+
+  const totalAmount = totalDetail.roundedAmount;
+  const roundingAdjustment = totalDetail.adjustment;
 
   const showValidationError = (msg: string) => {
     setErrorMessage(msg);
@@ -472,6 +546,10 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
   // Submit Handler
   const handleSubmit = async (andPrint: boolean = false) => {
     if (!canImport) return;
+    if (isLockedPaid) {
+      showValidationError('Phiếu nhập kho đã thanh toán, không thể chỉnh sửa!');
+      return;
+    }
     if (!date) {
       showValidationError('Vui lòng chọn ngày nhập kho!');
       return;
@@ -543,7 +621,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         };
       });
 
-      const saved = await recordGoodsReceipt({
+      const payload = {
         date,
         supplierId: selectedSupplier.id,
         supplierName: selectedSupplier.name.trim(),
@@ -563,17 +641,26 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         vatRate,
         vatAmount,
         totalAmount,
+        isPaid,
         storekeeperName: storekeeperName.trim() || undefined,
         chiefAccountantName: chiefAccountantName.trim() || undefined,
-        notes: generalNotes.trim(),
-        createdBy: currentUser?.fullName || 'Thủ kho 3TGE'
-      });
+        notes: generalNotes.trim()
+      };
+
+      const saved = editingReceipt
+        ? await updateGoodsReceipt(editingReceipt.id, payload)
+        : await recordGoodsReceipt({
+            ...payload,
+            createdBy: currentUser?.fullName || 'Thủ kho 3TGE'
+          });
 
       setIsSubmitting(false);
       onClose();
 
       if (andPrint && onSavedAndPrint) {
         onSavedAndPrint(saved);
+      } else if (onSaved) {
+        onSaved(saved, Boolean(editingReceipt));
       }
     } catch (err: any) {
       setIsSubmitting(false);
@@ -591,19 +678,27 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         <div className="bg-gradient-to-r from-teal-700 via-emerald-700 to-teal-800 text-white px-5 py-3.5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-white/15 text-white flex items-center justify-center border border-white/20">
-              <PackageCheck className="w-5 h-5 text-emerald-200" />
+              {isEditMode ? (
+                <Pencil className="w-5 h-5 text-emerald-200" />
+              ) : (
+                <PackageCheck className="w-5 h-5 text-emerald-200" />
+              )}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-extrabold text-base text-white tracking-tight">
-                  Lập Phiếu Nhập Kho Đa Mặt Hàng
+                  {isEditMode
+                    ? `Chỉnh Sửa Phiếu Nhập Kho [${editingReceipt?.receiptCode}]`
+                    : 'Lập Phiếu Nhập Kho Đa Mặt Hàng'}
                 </h3>
                 <span className="bg-emerald-400/20 text-emerald-200 border border-emerald-300/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
                   Mẫu 01 - VT
                 </span>
               </div>
               <p className="text-xs text-emerald-100/80">
-                Cho phép nhập nhiều danh mục thiết bị cùng lúc vào kho &bull; Tự động tăng tồn kho &bull; Hỗ trợ in biểu mẫu chuẩn
+                {isEditMode
+                  ? 'Chỉ chỉnh sửa được khi phiếu chưa thanh toán &bull; Đánh dấu Đã thanh toán để cộng tồn kho và khóa sửa'
+                  : 'Mặc định lưu Chưa thanh toán (chưa cộng tồn kho, được phép sửa) &bull; Chọn Đã thanh toán để cộng tồn kho ngay'}
               </p>
             </div>
           </div>
@@ -620,6 +715,14 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         {/* Modal Body */}
         <div ref={bodyScrollRef} className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
           
+          {/* Locked Paid Warning */}
+          {isLockedPaid && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-center gap-2 font-semibold">
+              <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>Phiếu nhập kho này đã thanh toán nên đã bị khóa, không thể chỉnh sửa nội dung.</span>
+            </div>
+          )}
+
           {/* Error Banner */}
           {errorMessage && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
@@ -816,6 +919,52 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
                   <option value="141" />
                   <option value="331, 111" />
                 </datalist>
+              </div>
+            </div>
+
+            {/* Trạng thái thanh toán (ảnh hưởng tính tồn kho & quyền sửa phiếu) */}
+            <div className="pt-1">
+              <label className="block font-bold text-slate-700 mb-1.5">
+                Trạng Thái Thanh Toán <span className="text-rose-500">*</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={isLockedPaid}
+                  onClick={() => setIsPaid(false)}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    !isPaid
+                      ? 'bg-amber-50 border-amber-400 text-amber-950 ring-1 ring-amber-300'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Clock className={`w-4 h-4 mt-0.5 shrink-0 ${!isPaid ? 'text-amber-600' : 'text-slate-400'}`} />
+                  <div>
+                    <div className="font-bold text-xs">Chưa thanh toán</div>
+                    <div className="text-[10.5px] opacity-80">
+                      Số lượng nhập chưa tính vào tồn kho &bull; Cho phép sửa phiếu
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isLockedPaid}
+                  onClick={() => setIsPaid(true)}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    isPaid
+                      ? 'bg-emerald-50 border-emerald-500 text-emerald-950 ring-1 ring-emerald-300'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <CheckCircle2 className={`w-4 h-4 mt-0.5 shrink-0 ${isPaid ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  <div>
+                    <div className="font-bold text-xs">Đã thanh toán</div>
+                    <div className="text-[10.5px] opacity-80">
+                      Cộng ngay vào tồn kho khi lưu &bull; Khóa không cho sửa sau khi lưu
+                    </div>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -1275,6 +1424,12 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
                   {vatAmount.toLocaleString('vi-VN')} đ
                 </span>
               </div>
+              {roundingAdjustment > 0 && (
+                <div className="flex items-center justify-between text-[11px] text-amber-700">
+                  <span className="font-semibold">Làm tròn số tiền:</span>
+                  <span className="font-mono font-bold">+{roundingAdjustment.toLocaleString('vi-VN')} đ</span>
+                </div>
+              )}
               <div className="pt-1.5 border-t border-emerald-200 flex items-baseline justify-between">
                 <span className="text-[11px] text-slate-600 uppercase tracking-wider font-bold">
                   Tổng thanh toán:
@@ -1330,7 +1485,16 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         {/* Modal Footer Actions */}
         <div className="bg-slate-50 px-5 py-3.5 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
           <div className="text-[11px] text-slate-500">
-            Người lập: <strong>{currentUser?.fullName || 'Thủ kho'}</strong> &bull; Tồn kho vật tư sẽ tự động được cộng dồn ngay khi lưu
+            {isEditMode ? 'Người sửa' : 'Người lập'}: <strong>{currentUser?.fullName || 'Thủ kho'}</strong> &bull;{' '}
+            {isPaid ? (
+              <span className="text-emerald-700 font-semibold">
+                Đã thanh toán: sẽ cộng tồn kho ngay và khóa chỉnh sửa
+              </span>
+            ) : (
+              <span className="text-amber-700 font-semibold">
+                Chưa thanh toán: chưa cộng tồn kho và vẫn cho phép sửa
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
@@ -1347,22 +1511,30 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
             <button
               type="button"
               onClick={() => handleSubmit(true)}
-              disabled={isSubmitting || pdfUploading}
+              disabled={isSubmitting || pdfUploading || isLockedPaid}
               className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer active:scale-95 disabled:opacity-50"
             >
               <Printer className="w-4 h-4" />
-              <span>{isSubmitting ? 'Đang lưu...' : 'Lưu & In Phiếu Ngay'}</span>
+              <span>{isSubmitting ? 'Đang lưu...' : isEditMode ? 'Cập Nhật & In Phiếu' : 'Lưu & In Phiếu Ngay'}</span>
             </button>
 
             {/* Lưu phiếu nhập kho */}
             <button
               type="button"
               onClick={() => handleSubmit(false)}
-              disabled={isSubmitting || pdfUploading}
+              disabled={isSubmitting || pdfUploading || isLockedPaid}
               className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer active:scale-95 disabled:opacity-50"
             >
               <PackageCheck className="w-4 h-4" />
-              <span>{isSubmitting ? 'Đang xử lý...' : 'Lưu Phiếu Nhập Kho'}</span>
+              <span>
+                {isSubmitting
+                  ? 'Đang xử lý...'
+                  : isEditMode
+                  ? 'Lưu Thay Đổi Phiếu'
+                  : isPaid
+                  ? 'Lưu & Xác Nhận Thanh Toán'
+                  : 'Lưu Phiếu Nhập Kho'}
+              </span>
             </button>
           </div>
         </div>

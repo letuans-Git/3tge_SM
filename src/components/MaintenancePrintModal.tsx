@@ -5,6 +5,7 @@ import { Printer, Download, X, Scissors, CheckCircle2 } from 'lucide-react';
 import { MaintenanceRecord } from '../types';
 import { formatDateVN } from '../utils/dateUtils';
 import { useAuth } from '../context/AuthContext';
+import { COMPANY_INFO } from '../constants/companyInfo';
 
 interface MaintenancePrintModalProps {
   record: MaintenanceRecord | null;
@@ -112,7 +113,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
     <div 
       className="flex flex-col justify-between box-border"
       style={{
-        fontFamily: '"Times New Roman", Times, Georgia, serif',
+        fontFamily: 'Tahoma, "DejaVu Sans", Geneva, Verdana, sans-serif',
         height: '141mm',
         maxHeight: '141mm',
         overflow: 'hidden',
@@ -144,13 +145,16 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
             </div>
             <div>
               <h1 
-                className="text-[13px] font-bold tracking-wide uppercase leading-tight"
+                className="text-[12.5px] font-bold tracking-wide uppercase leading-tight"
                 style={{ color: '#064e3b' }}
               >
-                CÔNG TY TNHH NĂNG LƯỢNG XANH 3TGE
+                {COMPANY_INFO.name}
               </h1>
-              <p className="text-[9.5px] font-semibold tracking-normal leading-tight" style={{ color: '#475569' }}>
-                3T Green Energy • Hotline Kỹ Thuật: <span className="font-bold" style={{ color: '#065f46' }}>0913.566.532</span>
+              <p className="text-[8.5px] leading-tight" style={{ color: '#475569' }}>
+                Địa chỉ: {COMPANY_INFO.address}
+              </p>
+              <p className="text-[8.5px] font-semibold tracking-normal leading-tight" style={{ color: '#475569' }}>
+                Điện thoại: <span className="font-bold" style={{ color: '#065f46' }}>{COMPANY_INFO.phone}</span> • MST: <span className="font-bold" style={{ color: '#065f46' }}>{COMPANY_INFO.taxCode}</span>
               </p>
             </div>
           </div>
@@ -166,7 +170,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
               {badgeText}
             </span>
             <p 
-              className="text-[10px] font-mono font-bold mt-0.5 tracking-tight px-1.5 py-0.5 rounded leading-tight" 
+              className="text-[10px] font-bold mt-0.5 tracking-tight px-1.5 py-0.5 rounded leading-tight" 
               style={{ 
                 color: '#064e3b', 
                 backgroundColor: '#f0fdf4',
@@ -204,7 +208,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
           </div>
           <div>
             <span className="font-bold">Mã khách hàng: </span>
-            <span className="font-mono font-bold" style={{ color: '#065f46' }}>{record.customerCode}</span>
+            <span className="font-bold" style={{ color: '#065f46' }}>{record.customerCode}</span>
           </div>
           <div>
             <span className="font-bold">Ngày thực hiện: </span>
@@ -301,7 +305,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
               Xem & In Phiếu Bảo Dưỡng (2 Phiếu / 1 Tờ A4)
             </h3>
             <p className="text-[11px] text-slate-300">
-              Font Times New Roman • Đầy đủ Tiếng Việt có dấu • Cắt đôi tờ A4 thành 2 liên (Khách hàng & Lưu trữ)
+              Font Unicode Tahoma • Đầy đủ Tiếng Việt có dấu • Cắt đôi tờ A4 thành 2 liên (Khách hàng & Lưu trữ)
             </p>
           </div>
 
@@ -337,6 +341,7 @@ export const MaintenancePrintModal: React.FC<MaintenancePrintModalProps> = ({
             id="print-a4-sheet"
             className="bg-white shadow-xl mx-auto flex flex-col justify-between"
             style={{
+              fontFamily: 'Tahoma, "DejaVu Sans", Geneva, Verdana, sans-serif',
               width: '210mm',
               minHeight: '297mm',
               height: '297mm',

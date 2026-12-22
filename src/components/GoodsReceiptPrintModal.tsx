@@ -1,8 +1,9 @@
 import React from 'react';
 import { Printer, X, Download, FileText, CheckCircle2 } from 'lucide-react';
-import { GoodsReceiptNote } from '../types';
+import { GoodsReceiptNote, isGoodsReceiptPaid } from '../types';
 import { formatDateVN } from '../utils/dateUtils';
 import { numberToWordsVN } from '../utils/numberToWordsVN';
+import { COMPANY_INFO } from '../constants/companyInfo';
 
 interface GoodsReceiptPrintModalProps {
   receipt: GoodsReceiptNote | null;
@@ -41,6 +42,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
   const vatRate = Number(receipt.vatRate) || 0;
   const vatAmount =
     receipt.vatAmount ?? (vatRate > 0 ? Math.round((subtotalAmount * vatRate) / 100) : 0);
+  const roundingAdjustment = receipt.totalAmount - (subtotalAmount + vatAmount);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto print:p-0 print:bg-white print:static print:inset-auto">
@@ -85,19 +87,20 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
         <div className="p-6 sm:p-10 overflow-y-auto bg-slate-100 flex-1 print:p-0 print:bg-white print:overflow-visible">
           <div 
             id="printable-receipt"
-            className="bg-white mx-auto p-8 sm:p-12 max-w-[210mm] min-h-[297mm] shadow-lg border border-slate-200 text-slate-900 text-[12.5px] leading-relaxed font-serif print:shadow-none print:border-none print:p-4 print:max-w-none print:text-black"
+            style={{ fontFamily: 'Tahoma, "DejaVu Sans", Geneva, Verdana, sans-serif' }}
+            className="bg-white mx-auto p-8 sm:p-12 max-w-[210mm] min-h-[297mm] shadow-lg border border-slate-200 text-slate-900 text-[12.5px] leading-relaxed print:shadow-none print:border-none print:p-4 print:max-w-none print:text-black"
           >
             {/* Header: Company Info + Form Standard */}
             <div className="flex justify-between items-start gap-4 pb-4 border-b border-slate-300">
               <div className="space-y-0.5 text-xs max-w-sm">
                 <div className="font-bold uppercase text-[13px] tracking-wide text-slate-900">
-                  CÔNG TY CỔ PHẦN ĐẦU TƯ & XÂY DỰNG 3T GREEN ENERGY
+                  {COMPANY_INFO.name}
                 </div>
                 <div className="text-slate-600">
-                  <strong>Địa chỉ:</strong> 189 Lê Thiệt, P. Phú Thọ Hòa, Q. Tân Phú, TP. HCM
+                  <strong>Địa chỉ:</strong> {COMPANY_INFO.address}
                 </div>
                 <div className="text-slate-600">
-                  <strong>Điện thoại:</strong> 0909.123.456 &bull; <strong>MST:</strong> 0316888999
+                  <strong>Điện thoại:</strong> {COMPANY_INFO.phone} &bull; <strong>MST:</strong> {COMPANY_INFO.taxCode}
                 </div>
                 <div className="text-slate-600">
                   <strong>Kho hàng:</strong> {receipt.warehouseName || 'Kho chính 3TGE'}
@@ -111,7 +114,7 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                 <div className="text-[10px] text-slate-500 italic max-w-[200px]">
                   (Ban hành theo Thông tư số 200/2014/TT-BTC ngày 22/12/2014 của Bộ Tài chính)
                 </div>
-                <div className="pt-1 font-mono text-[11px] text-slate-700">
+                <div className="pt-1 text-[11px] text-slate-700">
                   Số: <strong>{receipt.receiptCode}</strong>
                 </div>
                 <div className="text-[10.5px] text-slate-500">
@@ -122,13 +125,13 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
 
             {/* Title */}
             <div className="text-center my-6 space-y-1">
-              <h1 className="text-2xl font-black uppercase tracking-wider text-slate-950 font-sans">
+              <h1 className="text-2xl font-black uppercase tracking-wider text-slate-950">
                 PHIẾU NHẬP KHO
               </h1>
               <div className="italic text-xs text-slate-600">
                 Ngày {day} tháng {month} năm {year}
               </div>
-              <div className="font-mono text-xs font-semibold text-slate-700">
+              <div className="text-xs font-semibold text-slate-700">
                 Số phiếu: {receipt.receiptCode}
               </div>
             </div>
@@ -177,6 +180,21 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                   </span>
                 </div>
               )}
+              <div className="flex">
+                <span className="w-44 shrink-0 text-slate-700">- Trạng thái thanh toán:</span>
+                <span className="font-semibold flex-1 border-b border-dotted border-slate-400 pb-0.5">
+                  {isGoodsReceiptPaid(receipt) ? (
+                    <span className="text-emerald-800">
+                      Đã thanh toán
+                      {receipt.paidAt ? ` (ngày ${formatDateVN(receipt.paidAt.slice(0, 10))}` : ''}
+                      {receipt.paidBy ? `${receipt.paidAt ? ' - ' : ' ('}${receipt.paidBy}` : ''}
+                      {(receipt.paidAt || receipt.paidBy) ? ')' : ''}
+                    </span>
+                  ) : (
+                    <span className="text-amber-800">Chưa thanh toán (chưa tính vào tồn kho)</span>
+                  )}
+                </span>
+              </div>
             </div>
 
             {/* Multi-Item Table */}
@@ -221,29 +239,29 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                       <td className="border border-slate-800 py-1.5 px-2">
                         <div className="font-bold">{it.itemName}</div>
                         {(it.brand || it.specification) && (
-                          <div className="text-[10px] text-slate-500 font-sans">
+                          <div className="text-[10px] text-slate-500">
                             {it.brand ? `Hãng: ${it.brand}` : ''}
                             {it.brand && it.specification ? ' • ' : ''}
                             {it.specification ? `Quy cách: ${it.specification}` : ''}
                           </div>
                         )}
                       </td>
-                      <td className="border border-slate-800 py-1.5 px-1.5 text-center font-mono font-semibold">
+                      <td className="border border-slate-800 py-1.5 px-1.5 text-center font-semibold">
                         {it.itemCode}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-1.5 text-center">
                         {it.unit}
                       </td>
-                      <td className="border border-slate-800 py-1.5 px-1 text-center font-mono">
+                      <td className="border border-slate-800 py-1.5 px-1 text-center">
                         {it.docQuantity ?? it.actualQuantity}
                       </td>
-                      <td className="border border-slate-800 py-1.5 px-1 text-center font-mono font-bold text-slate-950">
+                      <td className="border border-slate-800 py-1.5 px-1 text-center font-bold text-slate-950">
                         {it.actualQuantity}
                       </td>
-                      <td className="border border-slate-800 py-1.5 px-2 text-right font-mono">
+                      <td className="border border-slate-800 py-1.5 px-2 text-right">
                         {it.unitPrice.toLocaleString('vi-VN')}
                       </td>
-                      <td className="border border-slate-800 py-1.5 px-2 text-right font-mono font-bold">
+                      <td className="border border-slate-800 py-1.5 px-2 text-right font-bold">
                         {it.totalAmount.toLocaleString('vi-VN')}
                       </td>
                       <td className="border border-slate-800 py-1.5 px-1 text-slate-600 text-[10.5px]">
@@ -257,42 +275,55 @@ export const GoodsReceiptPrintModal: React.FC<GoodsReceiptPrintModalProps> = ({
                     <td className="border border-slate-800 py-2 px-2 text-center" colSpan={4}>
                       {vatRate > 0 ? 'CỘNG TIỀN HÀNG' : 'CỘNG'}
                     </td>
-                    <td className="border border-slate-800 py-2 px-1 text-center font-mono font-bold">
+                    <td className="border border-slate-800 py-2 px-1 text-center font-bold">
                       {totalDocQuantity}
                     </td>
-                    <td className="border border-slate-800 py-2 px-1 text-center font-mono font-bold">
+                    <td className="border border-slate-800 py-2 px-1 text-center font-bold">
                       {receipt.totalQuantity}
                     </td>
                     <td className="border border-slate-800 py-2 px-2 text-center text-slate-400">
                       x
                     </td>
-                    <td className="border border-slate-800 py-2 px-2 text-right font-mono font-black text-sm text-slate-950">
-                      {(vatRate > 0 ? subtotalAmount : receipt.totalAmount).toLocaleString('vi-VN')}
+                    <td className="border border-slate-800 py-2 px-2 text-right font-black text-sm text-slate-950">
+                      {(vatRate > 0 || roundingAdjustment > 0 ? subtotalAmount : receipt.totalAmount).toLocaleString('vi-VN')}
                     </td>
                     <td className="border border-slate-800 py-2 px-1"></td>
                   </tr>
 
                   {vatRate > 0 && (
-                    <>
-                      <tr className="text-slate-900">
-                        <td className="border border-slate-800 py-1.5 px-2 text-right font-semibold" colSpan={7}>
-                          Thuế giá trị gia tăng (GTGT {vatRate}%):
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-2 text-right font-mono font-bold">
-                          {vatAmount.toLocaleString('vi-VN')}
-                        </td>
-                        <td className="border border-slate-800 py-1.5 px-1"></td>
-                      </tr>
-                      <tr className="bg-slate-100 font-bold text-slate-950">
-                        <td className="border border-slate-800 py-2 px-2 text-right uppercase" colSpan={7}>
-                          Tổng cộng tiền thanh toán:
-                        </td>
-                        <td className="border border-slate-800 py-2 px-2 text-right font-mono font-black text-sm">
-                          {receipt.totalAmount.toLocaleString('vi-VN')}
-                        </td>
-                        <td className="border border-slate-800 py-2 px-1"></td>
-                      </tr>
-                    </>
+                    <tr className="text-slate-900">
+                      <td className="border border-slate-800 py-1.5 px-2 text-right font-semibold" colSpan={7}>
+                        Thuế giá trị gia tăng (GTGT {vatRate}%):
+                      </td>
+                      <td className="border border-slate-800 py-1.5 px-2 text-right font-bold">
+                        {vatAmount.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-slate-800 py-1.5 px-1"></td>
+                    </tr>
+                  )}
+
+                  {roundingAdjustment > 0 && (
+                    <tr className="text-slate-900">
+                      <td className="border border-slate-800 py-1.5 px-2 text-right italic" colSpan={7}>
+                        Làm tròn số tiền:
+                      </td>
+                      <td className="border border-slate-800 py-1.5 px-2 text-right font-semibold">
+                        +{roundingAdjustment.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-slate-800 py-1.5 px-1"></td>
+                    </tr>
+                  )}
+
+                  {(vatRate > 0 || roundingAdjustment > 0) && (
+                    <tr className="bg-slate-100 font-bold text-slate-950">
+                      <td className="border border-slate-800 py-2 px-2 text-right uppercase" colSpan={7}>
+                        Tổng cộng tiền thanh toán:
+                      </td>
+                      <td className="border border-slate-800 py-2 px-2 text-right font-black text-sm">
+                        {receipt.totalAmount.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="border border-slate-800 py-2 px-1"></td>
+                    </tr>
                   )}
                 </tbody>
               </table>
