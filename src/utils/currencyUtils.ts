@@ -45,3 +45,39 @@ export function roundVoucherTotalDetail(amount: number): RoundedAmountResult {
 export function roundVoucherTotal(amount: number): number {
   return roundVoucherTotalDetail(amount).roundedAmount;
 }
+
+/**
+ * Định dạng giá trị nhập số tiền (VNĐ) với dấu chấm ngăn cách phần nghìn (vd: 1.500.000).
+ * Trả về chuỗi rỗng nếu giá trị trống hoặc bằng 0 (khi allowZero = false).
+ */
+export function formatMoneyInput(
+  value: string | number | null | undefined,
+  allowZero = false
+): string {
+  if (value === null || value === undefined || value === '') return '';
+  const digits =
+    typeof value === 'number'
+      ? Number.isFinite(value)
+        ? String(Math.max(0, Math.round(value)))
+        : ''
+      : value.replace(/\D/g, '');
+  if (!digits) return '';
+  const stripped = digits.replace(/^0+/, '');
+  if (!stripped) return allowZero ? '0' : '';
+  return stripped.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+/**
+ * Loại bỏ toàn bộ ký tự không phải số (dấu chấm, dấu phẩy, đ...) và trả về số nguyên không âm.
+ */
+export function parseMoneyInput(
+  value: string | number | null | undefined
+): number {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  }
+  if (!value) return 0;
+  const digits = value.replace(/\D/g, '');
+  return digits ? Math.max(0, Number(digits) || 0) : 0;
+}
+

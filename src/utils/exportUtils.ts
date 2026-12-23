@@ -83,27 +83,77 @@ export function exportMaintenanceToExcel(records: MaintenanceRecord[]) {
   downloadWorkbook(workbook, `3TGE_BaoCaoBaoDuong_${new Date().toISOString().split('T')[0]}.xlsx`);
 }
 
-export function exportCashFlowToExcel(transactions: CashTransaction[]) {
-  if (!transactions || transactions.length === 0) {
+export function exportCashFlowToExcel(
+  transactions: CashTransaction[],
+  openingCashFund?: {
+    cashOnHand: number;
+    bankBalance: number;
+    totalAmount: number;
+    effectiveDate: string;
+    notes?: string;
+    updatedBy?: string;
+  } | null
+) {
+  const hasOpening = Boolean(openingCashFund && openingCashFund.totalAmount > 0);
+  if ((!transactions || transactions.length === 0) && !hasOpening) {
     alert('Không có dữ liệu thu chi để xuất Excel!');
     return;
   }
 
-  const data = transactions.map((t, idx) => ({
-    'STT': idx + 1,
-    'Mã phiếu': t.code,
-    'Ngày': formatDateVN(t.date),
-    'Loại': t.type === 'THU' ? 'Thu tiền' : 'Chi tiền',
-    'Danh mục': t.category,
-    'Số tiền (VNĐ)': t.amount,
-    'Hình thức': t.paymentMethod,
-    'Người nộp / nhận': t.payerReceiver,
-    'Mã KH liên quan': t.customerRefCode || '',
-    'Người lập': t.createdBy,
-    'Ghi chú': t.notes || ''
-  }));
+  const rows: Array<Record<string, any>> = [];
 
-  const worksheet = XLSX.utils.json_to_sheet(data);
+  if (hasOpening && openingCashFund) {
+    rows.push({
+      'STT': '',
+      'Mã phiếu': 'DK',
+      'Ngày': formatDateVN(openingCashFund.effectiveDate),
+      'Loại': 'Đầu kỳ',
+      'Danh mục': 'Quỹ tiền đầu kỳ',
+      'Số tiền (VNĐ)': openingCashFund.totalAmount,
+      'Hình thức': `TM: ${openingCashFund.cashOnHand.toLocaleString('vi-VN')} | NH: ${openingCashFund.bankBalance.toLocaleString('vi-VN')}`,
+      'Người nộp / nhận': 'Tồn quỹ đầu kỳ',
+      'Mã KH liên quan': '',
+      'Người lập': openingCashFund.updatedBy || '',
+      'Ghi chú': openingCashFund.notes || ''
+    });
+  }
+
+  transactions.forEach((t, idx) => {
+    rows.push({
+      'STT': idx + 1,
+      'Mã phiếu': t.code,
+      'Ngày': formatDateVN(t.date),
+      'Loại': t.type === 'THU' ? 'Thu tiền' : 'Chi tiền',
+      'Danh mục': t.category,
+      'Số tiền (VNĐ)': t.amount,
+      'Hình thức': t.paymentMethod,
+      'Người nộp / nhận': t.payerReceiver,
+      'Mã KH liên quan': t.customerRefCode || '',
+      'Người lập': t.createdBy,
+      'Ghi chú': t.notes || ''
+    });
+  });
+
+  if (hasOpening && openingCashFund) {
+    const totalThu = transactions.filter((t) => t.type === 'THU').reduce((s, t) => s + t.amount, 0);
+    const totalChi = transactions.filter((t) => t.type === 'CHI').reduce((s, t) => s + t.amount, 0);
+    const closingFund = openingCashFund.totalAmount + totalThu - totalChi;
+    rows.push({
+      'STT': '',
+      'Mã phiếu': 'CK',
+      'Ngày': formatDateVN(new Date()),
+      'Loại': 'Tồn quỹ',
+      'Danh mục': 'Tồn quỹ thực tế (Đầu kỳ + Thu - Chi)',
+      'Số tiền (VNĐ)': closingFund,
+      'Hình thức': '',
+      'Người nộp / nhận': '',
+      'Mã KH liên quan': '',
+      'Người lập': '',
+      'Ghi chú': `Đầu kỳ: ${openingCashFund.totalAmount.toLocaleString('vi-VN')} | Thu: ${totalThu.toLocaleString('vi-VN')} | Chi: ${totalChi.toLocaleString('vi-VN')}`
+    });
+  }
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'QuyTienMat_3TGE');
   downloadWorkbook(workbook, `3TGE_SoQuyTienMat_${new Date().toISOString().split('T')[0]}.xlsx`);

@@ -34,6 +34,7 @@ import {
 import { useData, UsageCheckResult } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { InventoryItem, ExpenseCategory, Supplier, ItemCategory } from '../types';
+import { formatMoneyInput, parseMoneyInput } from '../utils/currencyUtils';
 
 export type CatalogSubTab = 'items' | 'expenses' | 'suppliers';
 
@@ -1439,12 +1440,13 @@ export const CatalogView: React.FC<CatalogViewProps> = ({ initialSubTab = 'items
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Đơn giá tiêu chuẩn (VNĐ)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={itemForm.unitPrice}
-                    onChange={(e) => setItemForm({ ...itemForm, unitPrice: Number(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={formatMoneyInput(itemForm.unitPrice)}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setItemForm({ ...itemForm, unitPrice: parseMoneyInput(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none placeholder:font-normal placeholder:text-slate-400"
                   />
                 </div>
 

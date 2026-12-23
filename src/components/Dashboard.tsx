@@ -25,7 +25,7 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
-  const { customers, maintenanceRecords, cashTransactions, inventory } = useData();
+  const { customers, maintenanceRecords, cashTransactions, openingCashFund, inventory } = useData();
   const { hasPermission } = useAuth();
   const canViewDashboard = hasPermission('dashboard_view');
   const canViewCustomers = hasPermission('customer_view');
@@ -136,9 +136,9 @@ export const Dashboard: React.FC<DashboardProps> = ({ onNavigateToTab }) => {
   const expiredWarrantySystems = totalCustomers - inWarrantySystems;
 
   // Cash flow summary
-  const totalThu = cashTransactions.filter(t => t.type === 'THU').reduce((s, t) => s + t.amount, 0);
-  const totalChi = cashTransactions.filter(t => t.type === 'CHI').reduce((s, t) => s + t.amount, 0);
-  const fundBalance = totalThu - totalChi;
+  const totalThu = cashTransactions.filter(t => t.type === 'THU').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const totalChi = cashTransactions.filter(t => t.type === 'CHI').reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const fundBalance = (Number(openingCashFund?.totalAmount) || 0) + totalThu - totalChi;
 
   // Low stock inventory alert
   const lowStockItems = inventory.filter(i => i.stockQuantity <= i.minAlertQuantity).length;

@@ -153,6 +153,8 @@ export interface InventoryTransaction {
   date: string;
   receiptId?: string;
   receiptCode?: string;
+  issueId?: string;
+  issueCode?: string;
   delivererName?: string;
   warehouseName?: string;
 }
@@ -208,6 +210,9 @@ export interface GoodsReceiptNote {
   isPaid?: boolean; // Trạng thái thanh toán (false: chưa TT - không cộng tồn kho, được sửa; true/undefined ở phiếu cũ: đã TT)
   paidAt?: string; // Thời điểm xác nhận thanh toán (ISO)
   paidBy?: string; // Người xác nhận thanh toán
+  paymentMethod?: 'Tiền mặt' | 'Chuyển khoản'; // Hình thức thanh toán tạo phiếu chi tương ứng
+  paymentVoucherId?: string; // ID phiếu chi tự động sinh trong cashTransactions
+  paymentVoucherCode?: string; // Mã phiếu chi tự động sinh (VD: PC0001)
   stockApplied?: boolean; // Đánh dấu đã cộng tồn kho vào hệ thống
   createdBy: string;
   createdAt: string;
@@ -219,6 +224,63 @@ export interface GoodsReceiptNote {
 export const isGoodsReceiptPaid = (
   receipt?: Pick<GoodsReceiptNote, 'isPaid'> | null
 ): boolean => receipt?.isPaid !== false;
+
+// Chi tiết mặt hàng trong Phiếu xuất kho (Mẫu số 02 - VT theo TT 200/2014/TT-BTC)
+export interface GoodsIssueItem {
+  id?: string;
+  itemId: string;
+  itemCode: string;
+  itemName: string;
+  category?: ItemCategory;
+  brand?: string;
+  specification?: string; // Nhãn hiệu, quy cách, phẩm chất
+  unit: string;
+  reqQuantity: number; // Số lượng yêu cầu
+  actualQuantity: number; // Số lượng thực xuất
+  unitPrice: number;
+  totalAmount: number;
+  notes?: string;
+}
+
+// Phiếu xuất kho hoàn chỉnh (Mẫu số 02 - VT theo TT 200/2014/TT-BTC)
+export interface GoodsIssueNote {
+  id: string;
+  issueCode: string; // PX0001
+  date: string; // YYYY-MM-DD
+  receiverName: string; // Họ và tên người nhận hàng
+  receiverAddress?: string; // Địa chỉ (bộ phận)
+  customerId?: string;
+  customerCode?: string;
+  customerName?: string; // Khách hàng / Công trình nhận
+  reason?: string; // Lý do xuất kho
+  warehouseName: string; // Xuất tại kho
+  warehouseLocation?: string; // Địa điểm kho
+  debitAccount?: string; // Tài khoản Nợ (VD: 632, 621, 154)
+  creditAccount?: string; // Tài khoản Có (VD: 156, 152)
+  attachedDocs?: string; // Số chứng từ gốc kèm theo
+  items: GoodsIssueItem[];
+  totalQuantity: number; // Tổng số lượng thực xuất
+  subtotalAmount?: number; // Cộng tiền hàng trước thuế
+  vatRate?: number; // Thuế suất GTGT (%)
+  vatAmount?: number; // Tiền thuế GTGT
+  totalAmount: number; // Tổng tiền sau thuế & làm tròn
+  storekeeperName?: string; // Thủ kho
+  chiefAccountantName?: string; // Kế toán trưởng
+  directorName?: string; // Giám đốc / Người phê chuẩn
+  notes?: string;
+  isApproved: boolean; // false: Chờ phê chuẩn (chưa trừ tồn kho, cho sửa/xóa); true: Đã phê chuẩn (đã trừ tồn kho, khóa sửa/xóa)
+  stockDeducted: boolean; // Đánh dấu đã trừ tồn kho thực tế
+  approvedAt?: string; // Thời điểm phê chuẩn (ISO)
+  approvedBy?: string; // Người phê chuẩn
+  createdBy: string;
+  createdAt: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export const isGoodsIssueApproved = (
+  issue?: Pick<GoodsIssueNote, 'isApproved' | 'stockDeducted'> | null
+): boolean => issue?.isApproved === true || issue?.stockDeducted === true;
 
 // Thu - Chi & Quỹ tiền mặt
 export type CashFlowType = 'THU' | 'CHI';
@@ -243,9 +305,34 @@ export interface CashTransaction {
   payerReceiver: string; // Người nộp/Người nhận
   customerRefCode?: string;
   notes?: string;
+  // Thông tin chuẩn Bộ Tài chính (Mẫu số 01 - TT / Mẫu số 02 - TT theo TT 200/2014/TT-BTC)
+  bookNumber?: string; // Quyển số
+  debitAccount?: string; // Tài khoản Nợ (VD: 331 khi chi trả NCC)
+  creditAccount?: string; // Tài khoản Có (VD: 111 Tiền mặt, 112 Tiền gửi NH)
+  receiverAddress?: string; // Địa chỉ người nhận / nộp tiền
+  reason?: string; // Lý do chi / nộp tiền
+  attachedDocs?: string; // Kèm theo ... chứng từ gốc
+  directorName?: string; // Giám đốc ký duyệt
+  chiefAccountantName?: string; // Kế toán trưởng
+  cashierName?: string; // Thủ quỹ
+  // Liên kết tự động với Phiếu nhập kho
+  linkedReceiptId?: string;
+  linkedReceiptCode?: string;
+  source?: 'MANUAL' | 'GOODS_RECEIPT';
   createdBy: string;
   date: string;
   createdAt: string;
+}
+
+// Quỹ tiền mặt & ngân hàng đầu kỳ
+export interface OpeningCashFund {
+  cashOnHand: number; // Tiền mặt tại quỹ đầu kỳ (TK 111)
+  bankBalance: number; // Tiền gửi ngân hàng đầu kỳ (TK 112)
+  totalAmount: number; // Tổng quỹ đầu kỳ = cashOnHand + bankBalance
+  effectiveDate: string; // Ngày chốt số dư đầu kỳ (YYYY-MM-DD)
+  notes?: string;
+  updatedBy: string;
+  updatedAt: string;
 }
 
 // Danh mục chi phí (Expense Category)

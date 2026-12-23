@@ -28,7 +28,7 @@ import {
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { numberToWordsVN } from '../utils/numberToWordsVN';
-import { roundVoucherTotalDetail } from '../utils/currencyUtils';
+import { roundVoucherTotalDetail, formatMoneyInput, parseMoneyInput } from '../utils/currencyUtils';
 import { InvoicePdfManager } from './InvoicePdfManager';
 
 interface GoodsReceiptModalProps {
@@ -153,6 +153,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
   const [chiefAccountantName, setChiefAccountantName] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
   const [isPaid, setIsPaid] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'Tiền mặt' | 'Chuyển khoản'>('Chuyển khoản');
 
   // Multi-item rows list
   const [items, setItems] = useState<FormReceiptItem[]>([]);
@@ -214,6 +215,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
       setChiefAccountantName(editingReceipt.chiefAccountantName || '');
       setGeneralNotes(editingReceipt.notes || '');
       setIsPaid(isGoodsReceiptPaid(editingReceipt));
+      setPaymentMethod(editingReceipt.paymentMethod === 'Tiền mặt' ? 'Tiền mặt' : 'Chuyển khoản');
 
       const mappedRows: FormReceiptItem[] = (editingReceipt.items || []).map((it, idx) => {
         const matchedInv =
@@ -249,6 +251,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
     setChiefAccountantName('');
     setGeneralNotes('');
     setIsPaid(false);
+    setPaymentMethod('Chuyển khoản');
 
     const initialCatalogItem =
       (preselectedItem && inventoryById.get(preselectedItem.id)) || sortedInventory[0] || null;
@@ -642,6 +645,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
         vatAmount,
         totalAmount,
         isPaid,
+        paymentMethod: isPaid ? paymentMethod : undefined,
         storekeeperName: storekeeperName.trim() || undefined,
         chiefAccountantName: chiefAccountantName.trim() || undefined,
         notes: generalNotes.trim()
@@ -961,11 +965,29 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
                   <div>
                     <div className="font-bold text-xs">Đã thanh toán</div>
                     <div className="text-[10.5px] opacity-80">
-                      Cộng ngay vào tồn kho khi lưu &bull; Khóa không cho sửa sau khi lưu
+                      Cộng tồn kho, tự động tạo Phiếu chi (Mẫu 02-TT) &bull; Khóa sửa sau khi lưu
                     </div>
                   </div>
                 </button>
               </div>
+
+              {isPaid && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="text-[11px] text-emerald-900">
+                    <span className="font-bold">Hình thức thanh toán (tạo Phiếu chi Mẫu số 02 - TT):</span>{' '}
+                    <span className="text-emerald-700">Quỹ tiền sẽ tự động giảm tương ứng khi lưu.</span>
+                  </div>
+                  <select
+                    value={paymentMethod}
+                    disabled={isLockedPaid}
+                    onChange={(e) => setPaymentMethod(e.target.value as 'Tiền mặt' | 'Chuyển khoản')}
+                    className="px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-slate-900 font-semibold text-xs shrink-0 disabled:opacity-60"
+                  >
+                    <option value="Chuyển khoản">Chuyển khoản (Có TK 112)</option>
+                    <option value="Tiền mặt">Tiền mặt (Có TK 111)</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             {/* Lý do nhập kho */}
@@ -1265,20 +1287,19 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
                           {/* 3: Đơn giá */}
                           <td className="py-2 px-1.5 text-right border-r border-slate-100">
                             <input
-                              type="number"
-                              min="0"
-                              step="1000"
-                              value={row.unitPrice}
+                              type="text"
+                              inputMode="numeric"
+                              placeholder="0"
+                              value={formatMoneyInput(row.unitPrice)}
                               onFocus={(e) => e.target.select()}
                               onChange={(e) => {
-                                const parsed = e.target.value === '' ? 0 : parseFloat(e.target.value);
                                 handleRowChange(
                                   idx,
                                   'unitPrice',
-                                  Number.isNaN(parsed) ? 0 : Math.max(0, parsed)
+                                  parseMoneyInput(e.target.value)
                                 );
                               }}
-                              className="w-24 px-1.5 py-1 text-right bg-white border border-slate-200 rounded font-mono font-bold text-slate-800 text-xs focus:outline-emerald-500"
+                              className="w-28 px-1.5 py-1 text-right bg-white border border-slate-200 rounded font-mono font-bold text-slate-800 text-xs focus:outline-emerald-500 placeholder:font-normal placeholder:text-slate-400"
                             />
                           </td>
 
@@ -1488,7 +1509,7 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
             {isEditMode ? 'Người sửa' : 'Người lập'}: <strong>{currentUser?.fullName || 'Thủ kho'}</strong> &bull;{' '}
             {isPaid ? (
               <span className="text-emerald-700 font-semibold">
-                Đã thanh toán: sẽ cộng tồn kho ngay và khóa chỉnh sửa
+                Đã thanh toán: cộng tồn kho, tự động tạo Phiếu chi (Mẫu 02-TT) &amp; khóa chỉnh sửa
               </span>
             ) : (
               <span className="text-amber-700 font-semibold">
@@ -1666,15 +1687,15 @@ export const GoodsReceiptModal: React.FC<GoodsReceiptModalProps> = ({
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Đơn giá chuẩn (VNĐ)</label>
                   <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={quickItemForm.unitPrice}
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
+                    value={formatMoneyInput(quickItemForm.unitPrice)}
                     onFocus={(e) => e.target.select()}
                     onChange={(e) =>
-                      setQuickItemForm({ ...quickItemForm, unitPrice: Math.max(0, Number(e.target.value) || 0) })
+                      setQuickItemForm({ ...quickItemForm, unitPrice: parseMoneyInput(e.target.value) })
                     }
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold focus:outline-emerald-500"
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold focus:outline-emerald-500 placeholder:font-normal placeholder:text-slate-400"
                   />
                 </div>
                 <div>

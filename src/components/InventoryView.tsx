@@ -28,31 +28,38 @@ import {
   Wallet,
   RotateCcw
 } from 'lucide-react';
-import { InventoryItem, InventoryTransaction, ItemCategory, InventoryType, GoodsReceiptNote, CustomerPdfDocument, isGoodsReceiptPaid } from '../types';
+import { InventoryItem, InventoryTransaction, ItemCategory, GoodsReceiptNote, GoodsIssueNote, CustomerPdfDocument, CashTransaction, isGoodsReceiptPaid, isGoodsIssueApproved } from '../types';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
 import { exportInventoryToExcel } from '../utils/exportUtils';
 import { formatDateVN } from '../utils/dateUtils';
-import { roundVoucherTotal } from '../utils/currencyUtils';
+import { getReceiptCancelBlockReason } from '../utils/inventoryGuards';
 import { GoodsReceiptModal } from './GoodsReceiptModal';
 import { GoodsReceiptPrintModal } from './GoodsReceiptPrintModal';
+import { GoodsIssueModal } from './GoodsIssueModal';
+import { GoodsIssuePrintModal } from './GoodsIssuePrintModal';
+import { CashVoucherPrintModal } from './CashVoucherPrintModal';
 import { InvoicePdfManager } from './InvoicePdfManager';
 
 export const InventoryView: React.FC = () => {
   const { 
     inventory, 
     inventoryTransactions, 
-    recordInventoryTransaction,
     goodsReceipts,
     markGoodsReceiptPaid,
     cancelGoodsReceiptPayment,
     updateGoodsReceiptPdfs,
     deleteGoodsReceipt,
+    goodsIssues,
+    approveGoodsIssue,
+    cancelGoodsIssueApproval,
+    deleteGoodsIssue,
     deleteInventoryItem,
     checkInventoryItemUsage,
     purgeTestInventoryAndReceipts,
     customers,
-    suppliers
+    suppliers,
+    cashTransactions
   } = useData();
   const { currentUser, hasPermission } = useAuth();
   const canViewInventory = hasPermission('inventory_view');
@@ -62,12 +69,14 @@ export const InventoryView: React.FC = () => {
   const canManageItem = hasPermission('catalog_item_manage');
   const canViewPdf = hasPermission('customer_pdf_view');
 
-  // Active tab: 'stock' (Tồn kho) | 'receipts' (Phiếu nhập kho) | 'history' (Lịch sử giao dịch)
-  const [activeTab, setActiveTab] = useState<'stock' | 'receipts' | 'history'>('stock');
+  // Active tab: 'stock' (Tồn kho) | 'receipts' (Phiếu nhập kho) | 'issues' (Phiếu xuất kho) | 'history' (Lịch sử giao dịch)
+  const [activeTab, setActiveTab] = useState<'stock' | 'receipts' | 'issues' | 'history'>('stock');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [receiptSearchQuery, setReceiptSearchQuery] = useState('');
   const [receiptPaymentFilter, setReceiptPaymentFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>('ALL');
+  const [issueSearchQuery, setIssueSearchQuery] = useState('');
+  const [issueApprovalFilter, setIssueApprovalFilter] = useState<'ALL' | 'PENDING' | 'APPROVED'>('ALL');
 
   // Toast Notification
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -87,9 +96,11 @@ export const InventoryView: React.FC = () => {
 
   const [deletingReceipt, setDeletingReceipt] = useState<GoodsReceiptNote | null>(null);
   const [payingReceipt, setPayingReceipt] = useState<GoodsReceiptNote | null>(null);
+  const [payingPaymentMethod, setPayingPaymentMethod] = useState<'Tiền mặt' | 'Chuyển khoản'>('Chuyển khoản');
   const [isPayingReceipt, setIsPayingReceipt] = useState(false);
   const [unpayingReceipt, setUnpayingReceipt] = useState<GoodsReceiptNote | null>(null);
   const [isUnpayingReceipt, setIsUnpayingReceipt] = useState(false);
+  const [printingCashVoucher, setPrintingCashVoucher] = useState<CashTransaction | null>(null);
 
   // --- QUẢN LÝ FILE PDF HÓA ĐƠN CỦA PHIẾU NHẬP KHO ĐÃ LƯU ---
   const [managingPdfReceiptId, setManagingPdfReceiptId] = useState<string | null>(null);
@@ -131,14 +142,17 @@ export const InventoryView: React.FC = () => {
     usage: { isUsed: boolean; reasons: string[]; details: string[] };
   } | null>(null);
 
-  // --- SINGLE ITEM MODAL FOR EXPORT STOCK (XUẤT KHO) ---
-  const [isTransModalOpen, setIsTransModalOpen] = useState(false);
-  const [transType, setTransType] = useState<InventoryType>('OUT');
-  const [selectedItemId, setSelectedItemId] = useState('');
-  const [transQuantity, setTransQuantity] = useState(1);
-  const [transPrice, setTransPrice] = useState(0);
-  const [transRef, setTransRef] = useState('');
-  const [transNotes, setTransNotes] = useState('');
+  // --- GOODS ISSUE MODALS (MẪU SỐ 02 - VT / TT 200/2014/TT-BTC) ---
+  const [isGoodsIssueModalOpen, setIsGoodsIssueModalOpen] = useState(false);
+  const [preselectedItemForIssue, setPreselectedItemForIssue] = useState<InventoryItem | null>(null);
+  const [editingIssue, setEditingIssue] = useState<GoodsIssueNote | null>(null);
+  const [selectedIssueForPrint, setSelectedIssueForPrint] = useState<GoodsIssueNote | null>(null);
+  const [isIssuePrintModalOpen, setIsIssuePrintModalOpen] = useState(false);
+  const [approvingIssue, setApprovingIssue] = useState<GoodsIssueNote | null>(null);
+  const [isApprovingIssue, setIsApprovingIssue] = useState(false);
+  const [unapprovingIssue, setUnapprovingIssue] = useState<GoodsIssueNote | null>(null);
+  const [isUnapprovingIssue, setIsUnapprovingIssue] = useState(false);
+  const [deletingIssue, setDeletingIssue] = useState<GoodsIssueNote | null>(null);
 
   // Stock calculations
   const totalStockValue = inventory.reduce((s, i) => s + (i.stockQuantity * i.unitPrice), 0);
@@ -183,6 +197,30 @@ export const InventoryView: React.FC = () => {
     [goodsReceipts]
   );
 
+  // Filter goods issues in issues tab
+  const filteredIssues = useMemo(() => {
+    return goodsIssues.filter(iss => {
+      const approved = isGoodsIssueApproved(iss);
+      if (issueApprovalFilter === 'APPROVED' && !approved) return false;
+      if (issueApprovalFilter === 'PENDING' && approved) return false;
+      if (!issueSearchQuery.trim()) return true;
+      const q = issueSearchQuery.toLowerCase().trim();
+      return (
+        iss.issueCode.toLowerCase().includes(q) ||
+        (iss.receiverName && iss.receiverName.toLowerCase().includes(q)) ||
+        (iss.customerName && iss.customerName.toLowerCase().includes(q)) ||
+        (iss.customerCode && iss.customerCode.toLowerCase().includes(q)) ||
+        (iss.warehouseName && iss.warehouseName.toLowerCase().includes(q)) ||
+        iss.items.some(it => it.itemName.toLowerCase().includes(q) || it.itemCode.toLowerCase().includes(q))
+      );
+    });
+  }, [goodsIssues, issueSearchQuery, issueApprovalFilter]);
+
+  const pendingIssuesCount = useMemo(
+    () => goodsIssues.filter(iss => !isGoodsIssueApproved(iss)).length,
+    [goodsIssues]
+  );
+
   // Open multi-item Goods Receipt modal (create mode)
   const handleOpenGoodsReceipt = (item?: InventoryItem) => {
     if (!canImport) return;
@@ -203,15 +241,16 @@ export const InventoryView: React.FC = () => {
     setIsGoodsReceiptModalOpen(true);
   };
 
-  // Execute mark receipt as paid (applies stock & locks editing)
+  // Execute mark receipt as paid (applies stock, creates Phiếu chi Mẫu 02-TT & locks editing)
   const handleConfirmPayReceipt = async () => {
     if (!canImport || !payingReceipt || isPayingReceipt) return;
     setIsPayingReceipt(true);
     try {
-      const res = await markGoodsReceiptPaid(payingReceipt.id);
+      const res = await markGoodsReceiptPaid(payingReceipt.id, payingPaymentMethod);
       if (res.success) {
+        const deductedAmount = res.paymentVoucherAmount ?? payingReceipt.totalAmount;
         showToast(
-          `Đã thanh toán phiếu [${payingReceipt.receiptCode}]! Số lượng nhập đã được cộng vào tồn kho và phiếu đã khóa chỉnh sửa.`,
+          `Đã thanh toán phiếu [${payingReceipt.receiptCode}]! Đã cộng tồn kho${res.paymentVoucherCode ? `, tự động tạo phiếu chi [${res.paymentVoucherCode}] (đã trừ quỹ tiền -${deductedAmount.toLocaleString('vi-VN')} đ)` : ` (đã trừ quỹ tiền -${deductedAmount.toLocaleString('vi-VN')} đ)`} và khóa chỉnh sửa.`,
           'success'
         );
         setPayingReceipt(null);
@@ -220,6 +259,30 @@ export const InventoryView: React.FC = () => {
       }
     } finally {
       setIsPayingReceipt(false);
+    }
+  };
+
+  // Open CashVoucherPrintModal for the Phiếu chi linked to a paid goods receipt
+  const handleOpenLinkedCashVoucher = (rc: GoodsReceiptNote) => {
+    const deterministicId = `cash_rc_${rc.id}`;
+    const found =
+      cashTransactions.find((t) => rc.paymentVoucherId && t.id === rc.paymentVoucherId) ||
+      cashTransactions.find((t) => t.id === deterministicId) ||
+      cashTransactions.find((t) => t.linkedReceiptId === rc.id) ||
+      (rc.paymentVoucherCode
+        ? cashTransactions.find((t) => t.code === rc.paymentVoucherCode)
+        : undefined) ||
+      cashTransactions.find(
+        (t) =>
+          t.type === 'CHI' &&
+          t.source === 'GOODS_RECEIPT' &&
+          Boolean(rc.receiptCode) &&
+          t.linkedReceiptCode === rc.receiptCode
+      );
+    if (found) {
+      setPrintingCashVoucher(found);
+    } else {
+      showToast('Không tìm thấy phiếu chi tương ứng trong sổ quỹ tiền mặt.', 'error');
     }
   };
 
@@ -232,17 +295,20 @@ export const InventoryView: React.FC = () => {
   // Callback when a receipt is created or updated
   const handleReceiptSaved = (receipt: GoodsReceiptNote, isEdit: boolean) => {
     const paid = isGoodsReceiptPaid(receipt);
+    const voucherNote = receipt.paymentVoucherCode
+      ? `, đã tạo phiếu chi [${receipt.paymentVoucherCode}]`
+      : '';
     if (isEdit) {
       showToast(
         paid
-          ? `Đã cập nhật và xác nhận thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho & khóa sửa).`
+          ? `Đã cập nhật và xác nhận thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho${voucherNote} & khóa sửa).`
           : `Đã cập nhật phiếu nhập kho [${receipt.receiptCode}] (chưa thanh toán - chưa cộng tồn kho).`,
         'success'
       );
     } else {
       showToast(
         paid
-          ? `Đã lập & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho & khóa sửa).`
+          ? `Đã lập & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho${voucherNote} & khóa sửa).`
           : `Đã lưu phiếu [${receipt.receiptCode}] ở trạng thái Chưa thanh toán (chưa cộng tồn kho, vẫn sửa được).`,
         'success'
       );
@@ -252,9 +318,12 @@ export const InventoryView: React.FC = () => {
   // Callback when a receipt is saved and user chose to print immediately
   const handleReceiptSavedAndPrint = (receipt: GoodsReceiptNote) => {
     const paid = isGoodsReceiptPaid(receipt);
+    const voucherNote = receipt.paymentVoucherCode
+      ? `, đã tạo phiếu chi [${receipt.paymentVoucherCode}] (-${(Number(receipt.totalAmount) || 0).toLocaleString('vi-VN')} đ)`
+      : '';
     showToast(
       paid
-        ? `Đã lưu & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho)!`
+        ? `Đã lưu & thanh toán phiếu [${receipt.receiptCode}] (đã cộng tồn kho${voucherNote})!`
         : `Đã lưu phiếu [${receipt.receiptCode}] (chưa thanh toán - chưa cộng tồn kho)!`,
       'success'
     );
@@ -262,15 +331,20 @@ export const InventoryView: React.FC = () => {
     setIsPrintModalOpen(true);
   };
 
-  // Execute cancel receipt payment (reverts stock & unlocks edit/delete)
+  // Execute cancel receipt payment (reverts stock, deletes linked Phiếu chi, restores cash fund & unlocks edit/delete)
   const handleConfirmUnpayReceipt = async () => {
     if (!canImport || !unpayingReceipt || isUnpayingReceipt) return;
     setIsUnpayingReceipt(true);
     try {
       const res = await cancelGoodsReceiptPayment(unpayingReceipt.id);
       if (res.success) {
+        const voucherCode = res.deletedVoucherCode || unpayingReceipt.paymentVoucherCode;
+        const restoredText =
+          res.restoredAmount && res.restoredAmount > 0
+            ? ` và cộng lại quỹ tiền +${res.restoredAmount.toLocaleString('vi-VN')} đ`
+            : '';
         showToast(
-          `Đã hủy thanh toán phiếu [${unpayingReceipt.receiptCode}]! Tồn kho đã được trừ lại, phiếu đã mở khóa sửa/xóa.`,
+          `Đã hủy thanh toán phiếu [${unpayingReceipt.receiptCode}]! Tồn kho đã được trừ lại${voucherCode ? `, đã xóa phiếu chi [${voucherCode}]${restoredText}` : restoredText}, phiếu đã mở khóa sửa/xóa.`,
           'success'
         );
         setUnpayingReceipt(null);
@@ -342,50 +416,110 @@ export const InventoryView: React.FC = () => {
   };
 
 
-  // Open Export Modal (Xuất kho)
+  // --- GOODS ISSUE HANDLERS (MẪU SỐ 02 - VT) ---
   const handleOpenExportStock = (item?: InventoryItem) => {
     if (!canExport) return;
-    setTransType('OUT');
-    if (item) {
-      setSelectedItemId(item.id);
-      setTransPrice(item.unitPrice);
-    } else if (inventory.length > 0) {
-      setSelectedItemId(inventory[0].id);
-      setTransPrice(inventory[0].unitPrice);
-    }
-    setTransQuantity(1);
-    setTransRef('');
-    setTransNotes('');
-    setIsTransModalOpen(true);
+    setEditingIssue(null);
+    setPreselectedItemForIssue(item || null);
+    setIsGoodsIssueModalOpen(true);
   };
 
-  const handleCreateExportSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleOpenEditIssue = (issue: GoodsIssueNote) => {
     if (!canExport) return;
-    const item = inventory.find(i => i.id === selectedItemId);
-    if (!item) return;
-
-    if (transQuantity > item.stockQuantity) {
-      showToast(`Số lượng xuất (${transQuantity}) vượt quá số lượng tồn kho hiện tại (${item.stockQuantity})!`, 'error');
+    if (isGoodsIssueApproved(issue)) {
+      showToast('Phiếu xuất kho đã phê chuẩn nên không thể chỉnh sửa!', 'error');
       return;
     }
+    setPreselectedItemForIssue(null);
+    setEditingIssue(issue);
+    setIsGoodsIssueModalOpen(true);
+  };
 
-    await recordInventoryTransaction({
-      type: 'OUT',
-      itemId: item.id,
-      itemCode: item.code,
-      itemName: item.name,
-      quantity: Number(transQuantity),
-      unitPrice: Number(transPrice) || item.unitPrice,
-      totalAmount: roundVoucherTotal((Number(transPrice) || item.unitPrice) * Number(transQuantity)),
-      customerRef: transRef,
-      notes: transNotes,
-      createdBy: currentUser?.fullName || 'Thủ kho 3TGE',
-      date: new Date().toISOString().split('T')[0]
-    });
+  const handleOpenPrintIssue = (issue: GoodsIssueNote) => {
+    setSelectedIssueForPrint(issue);
+    setIsIssuePrintModalOpen(true);
+  };
 
-    showToast(`Đã xuất kho thành công ${transQuantity} ${item.unit} [${item.code}].`, 'success');
-    setIsTransModalOpen(false);
+  const handleIssueSaved = (issue: GoodsIssueNote, isEdit: boolean) => {
+    const approved = isGoodsIssueApproved(issue);
+    if (isEdit) {
+      showToast(
+        approved
+          ? `Đã cập nhật và phê chuẩn phiếu xuất kho [${issue.issueCode}] (đã trừ tồn kho ${issue.totalQuantity} sản phẩm & khóa sửa).`
+          : `Đã cập nhật phiếu xuất kho [${issue.issueCode}] (chờ phê chuẩn - chưa trừ tồn kho).`,
+        'success'
+      );
+    } else {
+      showToast(
+        approved
+          ? `Đã lập & phê chuẩn phiếu xuất kho [${issue.issueCode}] (đã trừ tồn kho ${issue.totalQuantity} sản phẩm & khóa sửa).`
+          : `Đã lưu phiếu xuất kho [${issue.issueCode}] ở trạng thái Chờ phê chuẩn (chưa trừ tồn kho, vẫn sửa được).`,
+        'success'
+      );
+    }
+    setActiveTab('issues');
+  };
+
+  const handleIssueSavedAndPrint = (issue: GoodsIssueNote) => {
+    setSelectedIssueForPrint(issue);
+    setIsIssuePrintModalOpen(true);
+  };
+
+  const handleConfirmApproveIssue = async () => {
+    if (!canExport || !approvingIssue || isApprovingIssue) return;
+    setIsApprovingIssue(true);
+    try {
+      const res = await approveGoodsIssue(approvingIssue.id);
+      if (res.success) {
+        showToast(
+          `Đã phê chuẩn phiếu xuất kho [${approvingIssue.issueCode}]! Đã trừ tồn kho ${approvingIssue.totalQuantity} sản phẩm và khóa chỉnh sửa.`,
+          'success'
+        );
+        setApprovingIssue(null);
+      } else {
+        showToast(res.error || 'Không thể phê chuẩn phiếu xuất kho', 'error');
+      }
+    } finally {
+      setIsApprovingIssue(false);
+    }
+  };
+
+  const handleConfirmUnapproveIssue = async () => {
+    if (!canExport || !unapprovingIssue || isUnapprovingIssue) return;
+    setIsUnapprovingIssue(true);
+    try {
+      const res = await cancelGoodsIssueApproval(unapprovingIssue.id);
+      if (res.success) {
+        showToast(
+          `Đã hủy phê chuẩn phiếu xuất kho [${unapprovingIssue.issueCode}]! Tồn kho đã được cộng lại ${unapprovingIssue.totalQuantity} sản phẩm và phiếu đã mở khóa sửa/xóa.`,
+          'success'
+        );
+        setUnapprovingIssue(null);
+      } else {
+        showToast(res.error || 'Lỗi khi hủy phê chuẩn phiếu xuất kho', 'error');
+      }
+    } finally {
+      setIsUnapprovingIssue(false);
+    }
+  };
+
+  const handleConfirmDeleteIssue = async () => {
+    if (!canExport || !deletingIssue) return;
+    if (isGoodsIssueApproved(deletingIssue)) {
+      showToast('Phiếu xuất kho đã phê chuẩn nên không thể xóa! Vui lòng hủy phê chuẩn trước.', 'error');
+      setDeletingIssue(null);
+      return;
+    }
+    const res = await deleteGoodsIssue(deletingIssue.id);
+    if (res.success) {
+      showToast(
+        `Đã xóa phiếu xuất kho chờ phê chuẩn [${deletingIssue.issueCode}] (không ảnh hưởng tồn kho).`,
+        'success'
+      );
+    } else {
+      showToast(res.error || 'Lỗi khi xóa phiếu xuất kho', 'error');
+    }
+    setDeletingIssue(null);
   };
 
   if (!canViewInventory) return null;
@@ -443,12 +577,13 @@ export const InventoryView: React.FC = () => {
             </button>
           )}
 
-          {/* Button: Xuất Kho (PX) */}
+          {/* Button: Xuất Kho (PX) - Lập Phiếu Xuất Kho Mẫu số 02 - VT (TT 200/2014/TT-BTC) */}
           {canExport && (
             <button
               type="button"
               onClick={() => handleOpenExportStock()}
               className="px-2.5 py-1 rounded-md bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold flex items-center gap-1 shadow-xs transition cursor-pointer active:scale-95"
+              title="Lập phiếu xuất kho theo Mẫu số 02 - VT (TT 200/2014/TT-BTC) — chỉ trừ tồn kho sau khi phê chuẩn và chỉ cho phép xuất ≤ tồn kho"
             >
               <ArrowUpRight className="w-3.5 h-3.5" />
               <span>Xuất Kho (PX)</span>
@@ -503,22 +638,27 @@ export const InventoryView: React.FC = () => {
           </span>
         </div>
 
-        <div className="bg-white py-1 px-2.5 rounded-lg border border-slate-200 shadow-2xs flex items-center justify-between">
+        <div
+          onClick={() => setActiveTab('issues')}
+          className="bg-white py-1 px-2.5 rounded-lg border border-slate-200 shadow-2xs hover:border-orange-500 transition cursor-pointer group flex items-center justify-between"
+        >
           <div className="min-w-0">
-            <span className="text-[10px] text-slate-500 font-semibold uppercase block truncate">Lịch Sử Giao Dịch</span>
-            <div className="text-sm font-bold text-slate-800 leading-tight flex items-center gap-1 truncate">
-              <History className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span>{inventoryTransactions.length}</span>
-              <span className="text-[10px] font-normal text-slate-500">giao dịch</span>
+            <span className="text-[10px] text-slate-500 font-semibold uppercase block truncate group-hover:text-orange-700">Phiếu Xuất (PX)</span>
+            <div className="text-sm font-bold text-orange-700 leading-tight flex items-center gap-1 truncate">
+              <ArrowUpRight className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+              <span>{goodsIssues.length}</span>
+              <span className="text-[10px] font-normal text-slate-500">
+                {pendingIssuesCount > 0 ? `(${pendingIssuesCount} chờ duyệt)` : 'phiếu lập'}
+              </span>
             </div>
           </div>
-          <span className="text-[10px] text-slate-400 font-medium whitespace-nowrap bg-slate-50 px-1.5 py-0.5 rounded border border-slate-100 shrink-0 ml-1">
-            Nhật ký
+          <span className="text-[10px] text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded font-bold border border-orange-200 group-hover:bg-orange-100 shrink-0 ml-1">
+            In &bull; Duyệt
           </span>
         </div>
       </div>
 
-      {/* Switcher Tab (3 Tabs) */}
+      {/* Switcher Tab (4 Tabs) */}
       <div className="flex items-center gap-2 border-b border-slate-200 text-xs font-bold overflow-x-auto">
         <button
           type="button"
@@ -539,9 +679,23 @@ export const InventoryView: React.FC = () => {
           }`}
         >
           <Receipt className="w-4 h-4 text-emerald-600" />
-          <span>2. Phiếu Nhập Kho (Nhiều Mặt Hàng & In Phiếu)</span>
+          <span>2. Phiếu Nhập Kho (PN)</span>
           <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
             {goodsReceipts.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('issues')}
+          className={`pb-1.5 px-2.5 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer ${
+            activeTab === 'issues' ? 'border-orange-600 text-orange-700 font-extrabold' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <ArrowUpRight className="w-4 h-4 text-orange-600" />
+          <span>3. Phiếu Xuất Kho (PX)</span>
+          <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800">
+            {goodsIssues.length}
           </span>
         </button>
 
@@ -553,7 +707,7 @@ export const InventoryView: React.FC = () => {
           }`}
         >
           <History className="w-4 h-4" />
-          <span>3. Lịch Sử Giao Dịch Chi Tiết ({inventoryTransactions.length})</span>
+          <span>4. Lịch Sử Giao Dịch ({inventoryTransactions.length})</span>
         </button>
       </div>
 
@@ -807,6 +961,9 @@ export const InventoryView: React.FC = () => {
                   ) : (
                     filteredReceipts.map((rc, idx) => {
                       const paid = isGoodsReceiptPaid(rc);
+                      const cancelCheck = paid
+                        ? getReceiptCancelBlockReason(rc, inventory, goodsIssues, inventoryTransactions)
+                        : { blocked: false };
                       return (
                         <tr key={rc.id} className="hover:bg-slate-50/80 transition border-b border-slate-100">
                           <td className="py-[3px] px-2 text-center text-slate-400 font-medium text-[10px]">
@@ -833,6 +990,16 @@ export const InventoryView: React.FC = () => {
                                   title={`Đã lưu ${rc.pdfDocuments.length} tệp PDF hóa đơn — Bấm để xem/quản lý`}
                                 >
                                   {rc.pdfDocuments.length} PDF
+                                </button>
+                              )}
+                              {paid && rc.paymentVoucherCode && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenLinkedCashVoucher(rc)}
+                                  className="px-1 py-0.5 rounded bg-rose-50 text-rose-700 font-mono font-bold text-[8.5px] border border-rose-200 cursor-pointer hover:bg-rose-100 transition"
+                                  title={`Xem & in Phiếu chi ${rc.paymentVoucherCode} (Mẫu số 02 - TT)`}
+                                >
+                                  {rc.paymentVoucherCode}
                                 </button>
                               )}
                             </div>
@@ -917,21 +1084,36 @@ export const InventoryView: React.FC = () => {
                               {/* Nút Thanh toán / Hủy thanh toán */}
                               {canImport && (
                                 paid ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setUnpayingReceipt(rc)}
-                                    className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
-                                    title="Hủy thanh toán phiếu này (trừ lại tồn kho và mở khóa để sửa hoặc xóa)"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>Hủy TT</span>
-                                  </button>
+                                  cancelCheck.blocked ? (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      className="px-2 py-0.5 rounded bg-slate-100 text-slate-400 border border-slate-200 font-bold text-[10px] flex items-center gap-1 cursor-not-allowed"
+                                      title={cancelCheck.reason || 'Không thể hủy thanh toán vì số lượng đã được xuất kho'}
+                                    >
+                                      <Lock className="w-3 h-3" />
+                                      <span>Hủy TT</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setUnpayingReceipt(rc)}
+                                      className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                      title="Hủy thanh toán phiếu này (trừ lại tồn kho, xóa Phiếu chi, cộng lại đúng số tiền vào quỹ tồn thực tế và mở khóa sửa/xóa)"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Hủy TT</span>
+                                    </button>
+                                  )
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => setPayingReceipt(rc)}
+                                    onClick={() => {
+                                      setPayingPaymentMethod(rc.paymentMethod === 'Tiền mặt' ? 'Tiền mặt' : 'Chuyển khoản');
+                                      setPayingReceipt(rc);
+                                    }}
                                     className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
-                                    title="Xác nhận đã thanh toán phiếu này (cộng tồn kho và khóa không cho sửa/xóa)"
+                                    title="Xác nhận đã thanh toán phiếu này (cộng tồn kho, tự động tạo Phiếu chi, trừ đúng số tiền khỏi quỹ tồn thực tế & khóa sửa/xóa)"
                                   >
                                     <Wallet className="w-3 h-3" />
                                     <span>Thanh toán</span>
@@ -1022,7 +1204,257 @@ export const InventoryView: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
-      {/* TAB 3: TRANSACTIONS HISTORY (LỊCH SỬ GIAO DỊCH CHI TIẾT) */}
+      {/* TAB 3: GOODS ISSUES (PHIẾU XUẤT KHO MẪU SỐ 02 - VT / TT 200/2014/TT-BTC) */}
+      {/* ========================================================================= */}
+      {activeTab === 'issues' && (
+        <div className="space-y-3">
+          {/* Top toolbar */}
+          <div className="bg-white p-3 rounded-xl border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Tìm mã phiếu PX, người nhận, khách hàng, vật tư..."
+                  value={issueSearchQuery}
+                  onChange={(e) => setIssueSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-orange-500"
+                />
+                {issueSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setIssueSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={issueApprovalFilter}
+                onChange={(e) => setIssueApprovalFilter(e.target.value as 'ALL' | 'PENDING' | 'APPROVED')}
+                className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg font-semibold text-slate-700 focus:outline-orange-500"
+              >
+                <option value="ALL">Tất cả trạng thái ({goodsIssues.length})</option>
+                <option value="PENDING">Chờ phê chuẩn ({pendingIssuesCount})</option>
+                <option value="APPROVED">Đã phê chuẩn ({goodsIssues.length - pendingIssuesCount})</option>
+              </select>
+            </div>
+
+            {canExport && (
+              <button
+                type="button"
+                onClick={() => handleOpenExportStock()}
+                className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Lập Phiếu Xuất Kho (PX)</span>
+              </button>
+            )}
+          </div>
+
+          {/* Issues table */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-600 border-b border-slate-200 uppercase font-bold text-[9.5px] tracking-wider">
+                    <th className="py-2 px-2 w-8 text-center">STT</th>
+                    <th className="py-2 px-2">Mã Phiếu (PX)</th>
+                    <th className="py-2 px-2">Ngày Xuất</th>
+                    <th className="py-2 px-2 min-w-[160px]">Người Nhận / Khách Hàng</th>
+                    <th className="py-2 px-2">Kho Xuất</th>
+                    <th className="py-2 px-2 min-w-[200px]">Thiết Bị Xuất Kho</th>
+                    <th className="py-2 px-2 text-center">Tổng SL</th>
+                    <th className="py-2 px-2 text-right">Tổng Tiền</th>
+                    <th className="py-2 px-2 text-center">Trạng Thái</th>
+                    <th className="py-2 px-2">Người Lập</th>
+                    <th className="py-2 px-2 text-center min-w-[165px]">Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {filteredIssues.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="py-10 text-center text-slate-400">
+                        Chưa có phiếu xuất kho nào phù hợp. Nhấn <strong>Xuất Kho (PX)</strong> để lập phiếu theo Mẫu số 02 - VT.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredIssues.map((iss, idx) => {
+                      const approved = isGoodsIssueApproved(iss);
+                      return (
+                        <tr key={iss.id} className="hover:bg-slate-50/70 border-b border-slate-100">
+                          <td className="py-[4px] px-2 text-center text-slate-400 font-medium text-[10px]">
+                            {idx + 1}
+                          </td>
+                          <td className="py-[4px] px-2 font-mono font-bold text-orange-700 text-[11px] whitespace-nowrap">
+                            {iss.issueCode}
+                          </td>
+                          <td className="py-[4px] px-2 text-slate-600 font-medium text-[10.5px] whitespace-nowrap">
+                            {formatDateVN(iss.date)}
+                          </td>
+                          <td className="py-[4px] px-2">
+                            <div className="font-bold text-slate-900 text-[11px] leading-tight">
+                              {iss.receiverName}
+                            </div>
+                            {iss.customerName && (
+                              <div className="text-[10px] text-slate-500 truncate max-w-[190px]">
+                                {iss.customerCode ? `[${iss.customerCode}] ` : ''}{iss.customerName}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-[4px] px-2 text-[10.5px] text-slate-600 whitespace-nowrap">
+                            {iss.warehouseName || 'Kho chính 3TGE'}
+                          </td>
+                          <td className="py-[4px] px-2">
+                            <div className="flex flex-wrap gap-1">
+                              {iss.items.map((it, itIdx) => (
+                                <span
+                                  key={`${it.itemId || 'row'}_${itIdx}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-100 text-slate-800 border border-slate-200 text-[9.5px] font-medium"
+                                  title={`Đơn giá: ${(Number(it.unitPrice) || 0).toLocaleString('vi-VN')} đ | Thành tiền: ${(Number(it.totalAmount) || 0).toLocaleString('vi-VN')} đ`}
+                                >
+                                  <strong className="font-mono text-orange-700 font-bold">{it.actualQuantity}x</strong>
+                                  <span className="truncate max-w-[140px]">{it.itemName}</span>
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="py-[4px] px-2 text-center whitespace-nowrap">
+                            <span
+                              className={`font-mono font-black text-[11px] px-1.5 py-0.2 rounded border ${
+                                approved
+                                  ? 'text-slate-900 bg-slate-50 border-slate-200'
+                                  : 'text-amber-800 bg-amber-50 border-amber-200'
+                              }`}
+                              title={approved ? 'Đã trừ vào tồn kho thực tế' : 'Chờ phê chuẩn nên chưa trừ tồn kho'}
+                            >
+                              {iss.totalQuantity}
+                            </span>
+                          </td>
+                          <td className="py-[4px] px-2 text-right font-mono font-black text-orange-700 text-[11px] whitespace-nowrap">
+                            {(Number(iss.totalAmount) || 0).toLocaleString('vi-VN')} đ
+                          </td>
+                          <td className="py-[4px] px-2 text-center whitespace-nowrap">
+                            {approved ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[10px]"
+                                title={iss.approvedAt ? `Đã phê chuẩn${iss.approvedBy ? ` bởi ${iss.approvedBy}` : ''} • Đã trừ tồn kho & khóa sửa` : 'Đã phê chuẩn • Đã trừ tồn kho & khóa sửa'}
+                              >
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                <span>Đã phê chuẩn</span>
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]"
+                                title="Chờ phê chuẩn: số lượng tồn kho chưa bị trừ và vẫn cho phép sửa/xóa"
+                              >
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>Chờ phê chuẩn</span>
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-[4px] px-2 text-slate-600 text-[10.5px] truncate max-w-[105px]" title={iss.createdBy}>
+                            {iss.createdBy}
+                          </td>
+                          <td className="py-[4px] px-2 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1">
+                              {/* Phê chuẩn / Hủy phê chuẩn */}
+                              {canExport && (
+                                approved ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setUnapprovingIssue(iss)}
+                                    className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                    title="Hủy phê chuẩn phiếu này (cộng lại tồn kho và mở khóa để sửa hoặc xóa)"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    <span>Hủy PC</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setApprovingIssue(iss)}
+                                    className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] flex items-center gap-1 transition cursor-pointer shadow-2xs"
+                                    title="Phê chuẩn phiếu xuất kho này (kiểm tra tồn kho, trừ đúng số lượng & khóa sửa/xóa)"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Phê chuẩn</span>
+                                  </button>
+                                )
+                              )}
+
+                              {/* Sửa phiếu (khóa khi đã phê chuẩn) */}
+                              {canExport && (
+                                approved ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="p-1 rounded text-slate-300 bg-slate-50 border border-slate-200 cursor-not-allowed"
+                                    title="Phiếu đã phê chuẩn nên không thể chỉnh sửa."
+                                  >
+                                    <Lock className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditIssue(iss)}
+                                    className="p-1 rounded text-amber-700 hover:bg-amber-50 transition cursor-pointer"
+                                    title="Sửa phiếu xuất kho chờ phê chuẩn"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+
+                              {/* In phiếu (Mẫu số 02 - VT) */}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPrintIssue(iss)}
+                                className="p-1 rounded text-slate-600 hover:text-orange-700 hover:bg-orange-50 transition cursor-pointer"
+                                title="Xem trước & In phiếu xuất kho (Mẫu số 02 - VT)"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Xóa phiếu (khóa khi đã phê chuẩn) */}
+                              {canExport && (
+                                approved ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="p-1 rounded text-slate-300 bg-slate-50 border border-slate-200 cursor-not-allowed"
+                                    title="Phiếu đã phê chuẩn nên không thể xóa."
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingIssue(iss)}
+                                    className="p-1 rounded text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                                    title="Xóa phiếu chờ phê chuẩn này (không ảnh hưởng tồn kho)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 4: TRANSACTIONS HISTORY (LỊCH SỬ GIAO DỊCH CHI TIẾT) */}
       {/* ========================================================================= */}
       {activeTab === 'history' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
@@ -1096,7 +1528,7 @@ export const InventoryView: React.FC = () => {
                         </td>
                         <td className="py-[3px] px-2.5 text-slate-500 text-[10.5px]">{t.createdBy}</td>
                         <td className="py-[3px] px-2.5 text-center whitespace-nowrap">
-                          {t.type === 'IN' && (
+                          {t.type === 'IN' ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -1138,6 +1570,56 @@ export const InventoryView: React.FC = () => {
                             >
                               <Printer className="w-3.5 h-3.5" />
                             </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const matchedIssue = goodsIssues.find(
+                                  iss =>
+                                    iss.id === t.issueId ||
+                                    iss.issueCode === t.transactionCode ||
+                                    iss.issueCode === t.issueCode
+                                );
+                                if (matchedIssue) {
+                                  handleOpenPrintIssue(matchedIssue);
+                                } else {
+                                  const inv = inventory.find(i => i.id === t.itemId);
+                                  const syntheticIssue: GoodsIssueNote = {
+                                    id: t.id,
+                                    issueCode: t.transactionCode,
+                                    date: t.date,
+                                    receiverName: t.delivererName || t.customerRef || 'Người nhận hàng',
+                                    customerName: t.customerRef,
+                                    warehouseName: t.warehouseName || 'Kho chính 3TGE',
+                                    items: [
+                                      {
+                                        itemId: t.itemId,
+                                        itemCode: t.itemCode,
+                                        itemName: t.itemName,
+                                        unit: inv?.unit || 'Bộ',
+                                        reqQuantity: t.quantity,
+                                        actualQuantity: t.quantity,
+                                        unitPrice: t.unitPrice,
+                                        totalAmount: t.totalAmount,
+                                        notes: t.notes
+                                      }
+                                    ],
+                                    totalQuantity: t.quantity,
+                                    totalAmount: t.totalAmount,
+                                    notes: t.notes,
+                                    isApproved: true,
+                                    stockDeducted: true,
+                                    createdBy: t.createdBy,
+                                    createdAt: new Date().toISOString()
+                                  };
+                                  handleOpenPrintIssue(syntheticIssue);
+                                }
+                              }}
+                              className="p-1 rounded text-slate-500 hover:text-orange-700 hover:bg-orange-50 transition cursor-pointer"
+                              title="In phiếu xuất kho này (Mẫu số 02 - VT)"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
                           )}
                         </td>
                       </tr>
@@ -1172,6 +1654,12 @@ export const InventoryView: React.FC = () => {
         isOpen={isPrintModalOpen}
         onClose={() => setIsPrintModalOpen(false)}
         receipt={selectedReceiptForPrint}
+      />
+
+      <CashVoucherPrintModal
+        isOpen={Boolean(printingCashVoucher)}
+        onClose={() => setPrintingCashVoucher(null)}
+        transaction={printingCashVoucher}
       />
 
       {/* ========================================================================= */}
@@ -1294,10 +1782,25 @@ export const InventoryView: React.FC = () => {
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <label className="block font-bold text-slate-700 text-[11px]">
+                Hình thức thanh toán (Tự động tạo Phiếu chi Mẫu số 02 - TT):
+              </label>
+              <select
+                value={payingPaymentMethod}
+                disabled={isPayingReceipt}
+                onChange={(e) => setPayingPaymentMethod(e.target.value as 'Tiền mặt' | 'Chuyển khoản')}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900 text-xs disabled:opacity-50"
+              >
+                <option value="Chuyển khoản">Chuyển khoản (Nợ 331 / Có 112)</option>
+                <option value="Tiền mặt">Tiền mặt (Nợ 331 / Có 111)</option>
+              </select>
+            </div>
+
             <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
               <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
               <span>
-                Lưu ý: Sau khi xác nhận <strong>Đã thanh toán</strong>, phiếu sẽ không thể sửa hoặc xóa. Nếu cần thay đổi, bạn có thể bấm <strong>Hủy TT</strong> để mở khóa.
+                Lưu ý: Khi xác nhận <strong>Đã thanh toán</strong>, hệ thống sẽ tự động tạo <strong>01 Phiếu chi (Mẫu số 02 - TT)</strong> làm giảm quỹ tiền <strong>{payingReceipt.totalAmount.toLocaleString('vi-VN')} đ</strong> và khóa sửa/xóa phiếu nhập. Nếu cần thay đổi, bạn có thể bấm <strong>Hủy TT</strong>.
               </span>
             </div>
 
@@ -1370,7 +1873,13 @@ export const InventoryView: React.FC = () => {
             <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
               <span>
-                Sau khi hủy thanh toán, lịch sử nhập kho tương ứng sẽ được gỡ bỏ và phiếu sẽ <strong>cho phép sửa hoặc xóa</strong>. Nếu hàng trong kho đã xuất bớt không đủ số lượng để hoàn lại, hệ thống sẽ từ chối hủy thanh toán.
+                Sau khi hủy thanh toán, lịch sử nhập kho tương ứng sẽ được gỡ bỏ
+                {unpayingReceipt.paymentVoucherCode ? (
+                  <>
+                    , phiếu chi <strong className="font-mono">{unpayingReceipt.paymentVoucherCode}</strong> sẽ bị xóa và quỹ tiền sẽ được hoàn lại <strong>{unpayingReceipt.totalAmount.toLocaleString('vi-VN')} đ</strong>
+                  </>
+                ) : null}
+                , và phiếu sẽ <strong>cho phép sửa hoặc xóa</strong>. Nếu hàng trong kho đã xuất bớt không đủ số lượng để hoàn lại, hệ thống sẽ từ chối hủy thanh toán.
               </span>
             </div>
 
@@ -1590,117 +2099,210 @@ export const InventoryView: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL 4: XUẤT KHO THIẾT BỊ (PX) */}
+      {/* MODAL 4: LẬP / SỬA PHIẾU XUẤT KHO (MẪU SỐ 02 - VT / TT 200/2014/TT-BTC)    */}
       {/* ========================================================================= */}
-      {isTransModalOpen && canExport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center">
-                  <ArrowUpRight className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Lập Phiếu Xuất Kho (PX)
-                  </h3>
-                  <p className="text-[11px] text-slate-500">Xuất thiết bị cho công trình hoặc bảo dưỡng</p>
-                </div>
+      <GoodsIssueModal
+        isOpen={isGoodsIssueModalOpen && canExport}
+        onClose={() => {
+          setIsGoodsIssueModalOpen(false);
+          setEditingIssue(null);
+        }}
+        onSaved={handleIssueSaved}
+        onSavedAndPrint={handleIssueSavedAndPrint}
+        preselectedItem={preselectedItemForIssue}
+        editingIssue={editingIssue}
+      />
+
+      <GoodsIssuePrintModal
+        isOpen={isIssuePrintModalOpen}
+        onClose={() => setIsIssuePrintModalOpen(false)}
+        issue={selectedIssueForPrint}
+      />
+
+      {/* MODAL 4B: XÁC NHẬN PHÊ CHUẨN PHIẾU XUẤT KHO */}
+      {approvingIssue && canExport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => { if (!isApprovingIssue) setApprovingIssue(null); }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
               </div>
-              <button onClick={() => setIsTransModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Xác Nhận Phê Chuẩn Phiếu Xuất Kho</h3>
+                <p className="text-slate-500 mt-0.5">
+                  Hệ thống sẽ kiểm tra tồn kho thực tế và trừ đúng số lượng trong phiếu sau khi phê chuẩn.
+                </p>
+              </div>
             </div>
 
-            <form onSubmit={handleCreateExportSubmit} className="space-y-3">
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mã phiếu:</span>
+                <span className="font-mono font-bold text-orange-700">{approvingIssue.issueCode}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Người nhận hàng:</span>
+                <span className="font-semibold text-slate-800">{approvingIssue.receiverName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng số lượng xuất:</span>
+                <span className="font-bold text-slate-900">{approvingIssue.items.length} mặt hàng ({approvingIssue.totalQuantity} sp)</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng giá trị phiếu:</span>
+                <span className="font-mono font-bold text-orange-700">{(Number(approvingIssue.totalAmount) || 0).toLocaleString('vi-VN')} đ</span>
+              </div>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                Sau khi phê chuẩn, phiếu sẽ được <strong>khóa sửa/xóa</strong> và số lượng thiết bị trong kho sẽ bị trừ ngay. Nếu bất kỳ mặt hàng nào vượt quá tồn kho hiện tại, hệ thống sẽ từ chối phê chuẩn.
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isApprovingIssue}
+                onClick={() => setApprovingIssue(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={isApprovingIssue}
+                onClick={handleConfirmApproveIssue}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isApprovingIssue ? 'Đang phê chuẩn...' : 'Phê Chuẩn & Trừ Tồn Kho'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4C: XÁC NHẬN HỦY PHÊ CHUẨN PHIẾU XUẤT KHO */}
+      {unapprovingIssue && canExport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => { if (!isUnapprovingIssue) setUnapprovingIssue(null); }}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Chọn Vật Tư Xuất Kho</label>
-                <select
-                  value={selectedItemId}
-                  onChange={(e) => {
-                    setSelectedItemId(e.target.value);
-                    const it = inventory.find(i => i.id === e.target.value);
-                    if (it) setTransPrice(it.unitPrice);
-                  }}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 font-semibold text-slate-800"
-                  required
-                >
-                  {inventory.map(item => (
-                    <option key={item.id} value={item.id}>
-                      [{item.code}] {item.name} (Tồn: {item.stockQuantity} {item.unit})
-                    </option>
-                  ))}
-                </select>
+                <h3 className="text-base font-bold text-slate-900">Xác Nhận Hủy Phê Chuẩn</h3>
+                <p className="text-slate-500 mt-0.5">
+                  Phiếu sẽ quay về <strong>Chờ phê chuẩn</strong> và cộng lại đúng số lượng đã trừ vào tồn kho.
+                </p>
               </div>
+            </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Số Lượng Xuất</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={transQuantity}
-                    onChange={(e) => setTransQuantity(parseInt(e.target.value) || 1)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono font-bold text-slate-900"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Đơn Giá Xuất (VNĐ)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="10000"
-                    value={transPrice}
-                    onChange={(e) => setTransPrice(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 font-mono font-bold text-slate-900"
-                    required
-                  />
-                </div>
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mã phiếu:</span>
+                <span className="font-mono font-bold text-rose-700">{unapprovingIssue.issueCode}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Người nhận:</span>
+                <span className="font-semibold text-slate-800">{unapprovingIssue.receiverName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Số lượng cộng lại kho:</span>
+                <span className="font-bold text-slate-900">{unapprovingIssue.items.length} mặt hàng ({unapprovingIssue.totalQuantity} sp)</span>
+              </div>
+            </div>
 
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isUnapprovingIssue}
+                onClick={() => setUnapprovingIssue(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer disabled:opacity-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={isUnapprovingIssue}
+                onClick={handleConfirmUnapproveIssue}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{isUnapprovingIssue ? 'Đang xử lý...' : 'Xác Nhận Hủy Phê Chuẩn'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4D: XÁC NHẬN XÓA PHIẾU XUẤT KHO CHỜ PHÊ CHUẨN */}
+      {deletingIssue && canExport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => setDeletingIssue(null)}
+        >
+          <div
+            className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
-                  Khách Hàng / Công Trình Xuất Tới
-                </label>
-                <input
-                  type="text"
-                  placeholder="KH000001 - Công ty may Hòa An..."
-                  value={transRef}
-                  onChange={(e) => setTransRef(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 font-medium text-slate-800"
-                  required
-                />
+                <h3 className="text-base font-bold text-slate-900">Xác Nhận Xóa Phiếu Xuất Kho</h3>
+                <p className="text-slate-500 mt-0.5">
+                  Phiếu chờ phê chuẩn (chưa trừ tồn kho) nên xóa sẽ không ảnh hưởng đến tồn kho thực tế.
+                </p>
               </div>
+            </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Ghi Chú Xuất Kho</label>
-                <textarea
-                  rows={2}
-                  placeholder="Lý do xuất, số hợp đồng, biên bản bàn giao..."
-                  value={transNotes}
-                  onChange={(e) => setTransNotes(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 text-slate-700"
-                />
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Mã phiếu:</span>
+                <span className="font-mono font-bold text-rose-700">{deletingIssue.issueCode}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Người nhận:</span>
+                <span className="font-semibold text-slate-800">{deletingIssue.receiverName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tổng số lượng:</span>
+                <span className="font-bold text-slate-900">{deletingIssue.items.length} mặt hàng ({deletingIssue.totalQuantity} sp)</span>
+              </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setIsTransModalOpen(false)}
-                  className="px-3.5 py-1.5 text-slate-600 font-semibold hover:bg-slate-100 rounded-lg"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-lg shadow-xs transition"
-                >
-                  Xác Nhận Xuất Kho
-                </button>
-              </div>
-            </form>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingIssue(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteIssue}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+              >
+                Xác Nhận Xóa
+              </button>
+            </div>
           </div>
         </div>
       )}
